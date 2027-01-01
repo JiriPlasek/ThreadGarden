@@ -4,6 +4,7 @@ export * from './snippets.js';
 export * from './items.js';
 export * from './checklist.js';
 export * from './chat.js';
+export * from './chat-threads.js';
 export * from './permissions.js';
 export * from './order.js';
 export * from './tasks.js';

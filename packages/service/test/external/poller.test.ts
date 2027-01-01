@@ -50,6 +50,25 @@ const make = (run: (args: string[]) => Promise<string>, own: string[] = []) => {
 afterEach(() => vi.useRealTimers());
 
 describe('independent provider discovery', () => {
+  it('looks once at both without touching the polled list, and says which could not tell', async () => {
+    let fails = false;
+    const poller = new ExternalPoller(
+      async () => {
+        if (fails) throw new Error('Claude unavailable');
+        return JSON.stringify(SAMPLE);
+      },
+      () => new Set(['525ce1a7']),
+      () => {},
+      { enabled: () => false, codex: async () => [] },
+    );
+    const found = await poller.look();
+    expect(found.list.map((e) => e.cwd)).toEqual(['C:\\w\\fe', '/x']);
+    expect(found.available).toEqual({ claude: true, codex: true });
+    expect(poller.snapshot()).toEqual([]);
+    fails = true;
+    expect(await poller.look()).toEqual({ list: [], available: { claude: false, codex: true } });
+  });
+
   it('keeps Claude results when Codex is unavailable and vice versa', async () => {
     let claudeFails = false;
     let codexFails = true;

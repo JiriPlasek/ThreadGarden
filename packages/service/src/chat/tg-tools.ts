@@ -17,11 +17,12 @@
  * commands and scheduled messages use the chat's ordinary permission prompt.
  * Opted-in folders also offer process controls with their own per-call
  * approval inside the handler, including in bypass mode. Codex exposes these
- * through its native dynamic tools.
+ * through its native dynamic tools. A chat that may coordinate threads has the
+ * thread tools too (`thread-tools.ts`).
  */
 import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
+import { createSdkMcpServer, tool, type AnyZodRawShape } from '@anthropic-ai/claude-agent-sdk';
 import {
   FILE_TEXT_MAX,
   FILES_ERRORS,
@@ -43,10 +44,23 @@ import {
   TG_SERVER,
   type ProcessGuardFactory,
 } from './process-tools.js';
+import {
+  callThreadTool,
+  TG_THREAD_TOOLS,
+  THREAD_DESCRIPTIONS,
+  THREAD_INPUT,
+  THREAD_TOOLS,
+  type TgThreads,
+  type ThreadGuardFactory,
+} from './thread-tools.js';
 
 export { TG_SERVER };
 const PREFIX = `mcp__${TG_SERVER}__`;
-/** Read tools that need no approval. Process output requires consent on each call. */
+/**
+ * Read tools that need no approval, whichever server offers them. Process output
+ * requires consent on each call; the thread tools are allowed for Threadgarden's
+ * own server only (`inThreadgarden`).
+ */
 export const TG_READ_TOOLS = [
   `${PREFIX}suggest_open`,
   `${PREFIX}suggest_diff`,
@@ -54,7 +68,7 @@ export const TG_READ_TOOLS = [
   `${PREFIX}list_processes`,
 ] as const;
 
-/** Every tool's name as Claude Code calls it; the ones after `TG_READ_TOOLS` ask first. */
+/** Every tool's name as Claude Code calls it. */
 export const TG_TOOL_NAMES = [
   ...TG_READ_TOOLS,
   `${PREFIX}save_process`,
@@ -62,6 +76,7 @@ export const TG_TOOL_NAMES = [
   `${PREFIX}order_processes`,
   `${PREFIX}schedule_followup`,
   ...TG_PROCESS_TOOLS,
+  ...TG_THREAD_TOOLS,
 ] as const;
 
 const TOOL_SET: ReadonlySet<string> = new Set(TG_TOOL_NAMES);
@@ -128,13 +143,17 @@ export type TgFollowUps = {
 /**
  * What a chat's tools may know of and do in Threadgarden: the paths its
  * connections have open, and (where wired) its folder's Processes panel and
- * its scheduled sends.
+ * its scheduled sends and its threads.
  */
 export type ThreadgardenContext = {
   openTabs(): readonly string[];
   processes?: TgProcesses | undefined;
   processGuard?: ProcessGuardFactory;
   followUps?: TgFollowUps | undefined;
+  threads?: TgThreads | undefined;
+  threadGuard?: ThreadGuardFactory | undefined;
+  /** The chat is a coordinator's thread. */
+  isThread?: true;
 };
 
 export type TgToolDeps = ThreadgardenContext & {
@@ -515,6 +534,18 @@ const ANNOTATIONS = { readOnlyHint: true, destructiveHint: false, openWorldHint:
 const CHANGES = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
 
 /**
+ * A plan may wait for the owner for days. The SDK calls its default limit
+ * effectively unbounded, but the user's `MCP_TOOL_TIMEOUT` can cut it short.
+ */
+const TOOL_TIMEOUT_MS = 7 * 24 * 60 * 60_000;
+
+/** The signal Claude Code cancels a tool call with. */
+const signalOf = (extra: unknown): AbortSignal | undefined =>
+  extra && typeof extra === 'object' && 'signal' in extra && extra.signal instanceof AbortSignal
+    ? extra.signal
+    : undefined;
+
+/**
  * The `threadgarden` SDK server for one process (a server instance serves one
  * connection, so each start makes its own). Its tools are always loaded: a few
  * small ones, never worth a tool search.
@@ -526,6 +557,8 @@ export const createTgServer = (deps: TgToolDeps) => {
     name: TG_SERVER,
     version: '1.0.0',
     alwaysLoad: true,
+    // One limit for the whole server, so only where a call waits for the owner.
+    ...(deps.threads && deps.threadGuard ? { timeout: TOOL_TIMEOUT_MS } : {}),
     tools: [
       tool(
         'suggest_open',
@@ -585,18 +618,7 @@ export const createTgServer = (deps: TgToolDeps) => {
               name,
               PROCESS_DESCRIPTIONS[name],
               PROCESS_INPUT,
-              (args, extra) =>
-                callProcessTool(
-                  deps,
-                  name,
-                  args,
-                  extra &&
-                    typeof extra === 'object' &&
-                    'signal' in extra &&
-                    extra.signal instanceof AbortSignal
-                    ? extra.signal
-                    : undefined,
-                ),
+              (args, extra) => callProcessTool(deps, name, args, signalOf(extra)),
               {
                 annotations: {
                   readOnlyHint: name === 'process_output',
@@ -606,6 +628,27 @@ export const createTgServer = (deps: TgToolDeps) => {
               },
             ),
           )
+        : []),
+      ...(deps.threads && deps.threadGuard
+        ? THREAD_TOOLS.map((name) => {
+            const reads = name === 'list_threads' || name === 'read_thread';
+            return tool(
+              name,
+              THREAD_DESCRIPTIONS[name],
+              // The server takes a whole schema as well as its shape, and only a whole
+              // one can refuse extra keys.
+              THREAD_INPUT[name] as unknown as AnyZodRawShape,
+              (args, extra) => callThreadTool(deps, name, args, signalOf(extra)),
+              {
+                // Destructive: Auto mode then leaves the approval to the handler too.
+                annotations: {
+                  readOnlyHint: reads,
+                  destructiveHint: !reads,
+                  openWorldHint: !reads,
+                },
+              },
+            );
+          })
         : []),
       tool(
         'save_process',

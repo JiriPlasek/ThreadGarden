@@ -5,6 +5,7 @@ import type { HistoryRevision, SDKSessionInfo, SessionMessage } from './adapter.
 import {
   connectCodex,
   CodexNotFoundError,
+  CodexRpcError,
   connectSharedCodex,
   initializeCodex,
   type CodexConnection,
@@ -48,6 +49,8 @@ export class CodexHistory {
   >();
   /** Child thread id → the chat thread it was verified to descend from. */
   private readonly descendants = new Map<string, string>();
+  /** How long `info` waits for Codex before it answers with what is stored here (tests shorten it). */
+  infoWaitMs = 2_000;
   constructor(
     private readonly store: CodexStore,
     private env: () => NodeJS.ProcessEnv,
@@ -261,11 +264,25 @@ export class CodexHistory {
   async info(id: string): Promise<SDKSessionInfo | undefined> {
     const record = this.store.read(id);
     if (!record?.threadId || !record.native) return this.store.info(id);
-    return this.inHome(record.home, async (client) => {
+    const read = this.inHome(record.home, async (client) => {
       const result = await client.request('thread/read', { threadId: record.threadId });
       this.remember(rec(result.thread), record.home);
-      return this.store.info(id);
     });
+    // A chat that just ended is asked for once, to be listed: Codex may not have it ready, or
+    // be slow to start. What it says later comes with the next listing.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, this.infoWaitMs);
+    });
+    try {
+      await Promise.race([read, late]);
+    } catch (error) {
+      // As in `list`: only a chat begun here is known without Codex.
+      if (error instanceof CodexRpcError && !record.createdHere) throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+    return this.store.info(id);
   }
 
   /**

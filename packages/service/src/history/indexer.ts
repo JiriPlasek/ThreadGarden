@@ -128,6 +128,15 @@ export type IndexerOptions = {
   onHistoryRead?: (sessionId: string, messages: readonly SessionMessage[]) => void;
   platform?: NodeJS.Platform;
   gitCommonDir?: GitCommonDir;
+  /**
+   * The project of a thread, or of another chat in a thread's folder, with a
+   * folder of the project's repository. The chat's own folder doesn't tell it
+   * once it is removed. Undefined for any other chat.
+   */
+  threadProject?: (
+    sessionId: string,
+    cwd: string | undefined,
+  ) => { projectId: string; repo: string } | undefined;
   maxTextChars?: number;
   /** Called when one session fails to sync; the sync carries on with the rest. */
   onError?: (
@@ -173,6 +182,7 @@ class Stopped extends Error {}
 export class Indexer {
   private readonly platform: NodeJS.Platform;
   private readonly gitCommonDir: GitCommonDir;
+  private readonly threadProject: NonNullable<IndexerOptions['threadProject']>;
   private readonly maxText: number;
   private readonly onHistoryRead: NonNullable<IndexerOptions['onHistoryRead']>;
   private readonly onError: NonNullable<IndexerOptions['onError']>;
@@ -216,6 +226,7 @@ export class Indexer {
   ) {
     this.platform = options.platform ?? process.platform;
     this.gitCommonDir = options.gitCommonDir ?? defaultGitCommonDir;
+    this.threadProject = options.threadProject ?? (() => undefined);
     this.maxText = options.maxTextChars ?? MAX_TEXT_CHARS;
     this.onHistoryRead = options.onHistoryRead ?? (() => {});
     this.onError = options.onError ?? (() => {});
@@ -733,17 +744,27 @@ export class Indexer {
     if (changed.length > 0) this.emit({ event: 'sessions.changed', data: { sessionIds: changed } });
   }
 
+  private projectOf(info: SDKSessionInfo): { projectId: string; path: string } {
+    const of = (cwd: string) => ({
+      projectId: projectIdFor(cwd, this.platform, this.gitCommonDir),
+      path: projectPathFor(cwd, this.platform, this.gitCommonDir),
+    });
+    const thread = this.threadProject(info.sessionId, info.cwd);
+    if (!thread) {
+      return info.cwd ? of(info.cwd) : { projectId: UNKNOWN_PROJECT, path: UNKNOWN_PROJECT };
+    }
+    const { projectId, repo } = thread;
+    const known = this.db.listProjects().find((p) => p.projectId === projectId);
+    if (known) return { projectId, path: known.path };
+    // The repository may be a worktree itself, and gone too: then the id is all there is.
+    const own = of(repo);
+    return { projectId, path: own.projectId === projectId ? own.path : projectId };
+  }
+
   /** Returns true when the session is new or anything about it changed. */
   private async one(info: SDKSessionInfo, seenProjects: Map<string, string>): Promise<boolean> {
-    const projectId = info.cwd
-      ? projectIdFor(info.cwd, this.platform, this.gitCommonDir)
-      : UNKNOWN_PROJECT;
-    if (!seenProjects.has(projectId)) {
-      seenProjects.set(
-        projectId,
-        info.cwd ? projectPathFor(info.cwd, this.platform, this.gitCommonDir) : UNKNOWN_PROJECT,
-      );
-    }
+    const { projectId, path } = this.projectOf(info);
+    if (!seenProjects.has(projectId)) seenProjects.set(projectId, path);
     const before = this.db.getSession(info.sessionId);
     const stale = this.db.needsReindex(info);
     this.db.upsertSession(info, projectId);

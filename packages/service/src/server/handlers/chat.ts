@@ -174,6 +174,27 @@ export type ChatHandlerDeps = {
   now?: () => number;
   /** Timer for `END_INDEX_WAIT_MS`; default Node's. */
   timers?: Pick<Timers, 'setTimeout' | 'clearTimeout'>;
+  // ── coordinator threads ──
+  /** The user's own message is about to be handed over; gives what to call once the chat took it. */
+  ownerWrites?: (sessionId: string) => () => void;
+  /**
+   * What goes along with the user's own message after its text, for the agent
+   * only: `taken` once the chat has it, `unread` when the agent never read it.
+   */
+  alongWith?: (
+    sessionId: string,
+  ) => { text: string; taken: () => void; unread: () => void } | undefined;
+  /** The user picks the chat's permission mode, told before the agent hears of it. */
+  modeChosen?: (sessionId: string) => void;
+  /** The user stops or ends the chat, told before that happens. */
+  ownerStopped?: (sessionId: string) => void;
+  /** Throws for a coordinator or thread, for what isn't available to them yet. */
+  refuseThreads?: (sessionId: string) => void;
+  /**
+   * Rejects when the thread's folder was removed (also for another chat in that
+   * folder, by `cwd`), after a removal that is under way.
+   */
+  requireThreadFolder?: (sessionId: string | undefined, cwd?: string) => Promise<void>;
   // ── v1.2 C1: chat titles ──
   /** Names the chats Threadgarden starts (provisional title, then a generated one). */
   titles?: ChatTitles;
@@ -399,6 +420,19 @@ const storedCommands = (value: unknown): Command[] | undefined => {
   return ok ? (value as Command[]) : undefined;
 };
 
+/** The answer also picks the chat's permission mode: an approved plan does, and a rule may. */
+const choosesMode = (
+  asked: Extract<ChatItem, { kind: 'permissionRequest' }>,
+  p: Params<'chat.respond'>,
+): boolean => {
+  if (p.decision === 'deny') return false;
+  if (asked.toolName === 'ExitPlanMode') return true;
+  const rule = asked.suggestions[p.suggestionIndex ?? 0];
+  return (
+    p.decision === 'allowAlways' && (rule as { type?: unknown } | undefined)?.type === 'setMode'
+  );
+};
+
 export type ChatHandlers = {
   teamRunning: (id: string) => boolean;
   switchAgent: (p: {
@@ -410,6 +444,16 @@ export type ChatHandlers = {
   conversation: (sessionId: string) => Promise<TitleMessage[]>;
   /** The same of the first `entries` of its history only, read past the cache of open chats. */
   opening: (sessionId: string, entries: number) => Promise<TitleMessage[]>;
+  /** The folder of a chat this machine knows (null: known, folder unknown). */
+  folderOf: (sessionId: string) => string | null | undefined;
+  /** Starts a coordinator's thread as `chat.create` does, under the title it was planned with. */
+  createThread: (p: {
+    sessionId: string;
+    cwd: string;
+    text: string;
+    title: string;
+    permissionMode: ChatPermissionMode;
+  }) => Promise<void>;
   /** What `chat.send` does (scheduled sends go out through it). */
   send: (p: {
     sessionId: string;
@@ -422,9 +466,15 @@ export type ChatHandlers = {
     wanted?: () => boolean;
     /** Not from the user (a loop's run): the chat stays unseen, and archived or on hold. */
     quiet?: true;
+    /** The service wrote the text: it never lands in the user's draft (`UserInput.automatic`). */
+    automatic?: true;
+    /** The user sent it themselves (`ChatHandlerDeps.ownerWrites`). */
+    byOwner?: true;
   }) => Promise<{ queued: boolean }>;
   /** Checks the selected model/session's runtime before starting it. */
   requireRunnable: (selection?: string) => Promise<void>;
+  /** As `chat.end`, without telling that the owner did it. */
+  end: (sessionId: string) => Promise<void>;
   /**
    * Ends the host's session of the chat, if any (its process closes), and
    * drops its cached view, so the next read starts afresh (a move).
@@ -888,7 +938,8 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     }
     const v = await view(p.sessionId);
     // Read after the view so a status change during the history read is reflected.
-    const summary = catalog.withCost(catalog.summary(p.sessionId)!);
+    const [known] = catalog.withThreads([catalog.summary(p.sessionId)!]);
+    const summary = catalog.withCost(known!);
     const shell = host.get(p.sessionId)?.command();
     const n = Math.max(0, Math.floor(p.tail));
     const items = onWire(n === 0 ? [] : v.items.slice(-n));
@@ -1150,6 +1201,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
    */
   const continuing = new Map<string, { source: string; job: Promise<{ sessionId: string }> }>();
   router.register('chat.continue', async (p) => {
+    deps.refuseThreads?.(p.sessionId);
     teams.checkSend(p.sessionId);
     const pending = continuing.get(p.targetSessionId);
     if (pending) {
@@ -1224,7 +1276,9 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
         await deps.handoffs.write(target, exported(before.items));
         wrote = true;
 
-        // The awaits above leave room for a chat.create with this id: the last refusal.
+        // The awaits above leave room for a chat.create with this id, and for
+        // threads the source started: the last refusals.
+        deps.refuseThreads?.(id);
         if (knownCwd(target) !== undefined)
           throw new ServiceError('INVALID_PARAMS', 'The target chat already exists');
         let items = before.items;
@@ -1297,6 +1351,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     targetSessionId: target,
     interrupt,
   }) => {
+    deps.refuseThreads?.(id);
     teams.checkSend(id);
     const pair = db.agentPair(id);
     const toCodex = isCodexSession(target);
@@ -1322,6 +1377,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
           'Stop the other process using this conversation before switching.',
         );
       const checkSwitch = () => {
+        deps.refuseThreads?.(id);
         if (deps.hasLoop(id))
           throw new ServiceError(
             CONTINUATION_ERRORS.busy,
@@ -1441,6 +1497,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       ...(p.effort === undefined ? {} : { effort: effort(p.effort, isCodexModel(p.model)) }),
     };
     await requireRunnable(p.model ?? p.sessionId);
+    await deps.requireThreadFolder?.(undefined, p.cwd);
     // A client that picked the id and retries (its answer was lost) must not start a second
     // chat: a chat this machine knows by any route (live, indexed, moved here) is just returned.
     const known = p.sessionId === undefined ? undefined : knownCwd(p.sessionId);
@@ -1458,6 +1515,24 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     changed([s.sessionId]);
     return { sessionId: s.sessionId };
   });
+
+  const createThread: ChatHandlers['createThread'] = async (p) => {
+    const codex = isCodexSession(p.sessionId);
+    await requireRunnable(p.sessionId);
+    if (knownCwd(p.sessionId) !== undefined)
+      throw new ServiceError('INVALID_PARAMS', 'This chat already exists.');
+    host.create(
+      p.cwd,
+      { text: p.text, automatic: true },
+      { permissionMode: p.permissionMode, ...(codex ? { model: 'codex:default' } : {}) },
+      p.sessionId,
+    );
+    // As one the user typed: no name made from the task replaces it.
+    db.setCustomTitle(p.sessionId, p.title);
+    catalog.invalidate();
+    markSeen(p.sessionId);
+    changed([p.sessionId]);
+  };
 
   // Only the coordinator can address the reserved peer. The public chat.send
   // schema has no team flag, including for paired or older clients.
@@ -1496,6 +1571,8 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     team?: true;
     wanted?: () => boolean;
     quiet?: true;
+    automatic?: true;
+    byOwner?: true;
   }) => {
     // A client's retry carries the id of the message it already sent. Only a message that
     // is really handed over counts as received, so the id is recorded in the same
@@ -1512,7 +1589,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     const away = deps.awayTo?.(p.sessionId);
     if (away) throw new ServiceError(MOVE_ERRORS.moved, `This chat moved to ${away.name}`);
     teams.checkSend(p.sessionId, p.team);
-    const input = toInput(p);
+    const input: UserInput = { ...toInput(p), ...(p.automatic ? { automatic: true } : {}) };
     const pair = requireRecipient(p.sessionId, p.team);
     let cursor: string | undefined;
     if (pair && !p.text.trimStart().startsWith('/')) {
@@ -1553,9 +1630,17 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     if (id !== undefined && !db.claimMessage(id, p.sessionId, (deps.now ?? Date.now)())) {
       return { queued: false };
     }
+    let taken: (() => void) | undefined;
+    let along: ReturnType<NonNullable<ChatHandlerDeps['alongWith']>>;
     let submitted = false;
     let sent: { queued: boolean };
     try {
+      // A retry's duplicate has returned above: it is no new message of the user's.
+      if (p.byOwner) taken = deps.ownerWrites?.(p.sessionId);
+      // A command would take it for its argument.
+      if (p.byOwner && !input.agentContext && !p.text.trimStart().startsWith('/'))
+        along = deps.alongWith?.(p.sessionId);
+      if (along) Object.assign(input, { agentContext: along.text, onUnread: along.unread });
       const sentQueued = BUSY.has(s.status);
       sent = s.send(input, () => {
         submitted = true;
@@ -1567,6 +1652,11 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       // record and the hand-over loses the message rather than sending it twice.)
       if (id !== undefined && !submitted) db.releaseMessage(id);
       throw err;
+    } finally {
+      if (submitted) {
+        along?.taken();
+        taken?.();
+      }
     }
     if (p.quiet) return sent;
     markSeen(p.sessionId); // replying means the last turn was seen
@@ -1605,6 +1695,9 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       // is allowed; the UI asked the user to confirm before sending.
       const check = await deps.resumeCheck(p.sessionId);
       if (check.status === 'blocked') throw new ServiceError('RESUME_BLOCKED', check.reason);
+      // Asked last: a removal begins only for an archived chat nothing runs in,
+      // and nothing awaits between here and the start.
+      await deps.requireThreadFolder?.(p.sessionId, cwd);
       forget(p.sessionId); // the resumed process's view starts from a fresh read
       if (deps.isMoving?.(p.sessionId))
         throw new ServiceError(MOVE_ERRORS.moving, 'This chat is being transferred');
@@ -1670,6 +1763,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     },
   });
   router.register('chat.teamSend', async (p) => {
+    deps.refuseThreads?.(p.sessionId);
     await teams.send(p);
     return {};
   });
@@ -1777,9 +1871,10 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     await teams.stop(p);
     return {};
   });
-  router.register('chat.send', (p) =>
-    deps.autoResume ? deps.autoResume.whileWriting(p.sessionId, () => send(p)) : send(p),
-  );
+  router.register('chat.send', (p) => {
+    const submit = () => send({ ...p, byOwner: true });
+    return deps.autoResume ? deps.autoResume.whileWriting(p.sessionId, submit) : submit();
+  });
   // Protocol 12: starts the chat's process without a message (the MCP panel needs one to ask).
   router.register('chat.wake', async (p) => {
     if (deps.isMoving?.(p.sessionId)) {
@@ -1801,6 +1896,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       await teams.stop(p);
       return {};
     }
+    deps.ownerStopped?.(p.sessionId);
     deps.autoResume?.off(p.sessionId);
     const s = host.get(p.sessionId);
     if (s?.live) await s.interrupt();
@@ -1833,6 +1929,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
    */
   router.register('chat.end', async (p) => {
     if (teams.status(p.sessionId).running) await teams.stop(p);
+    deps.ownerStopped?.(p.sessionId);
     await endChat(p.sessionId);
     return {};
   });
@@ -1885,7 +1982,9 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
 
   router.register('chat.setPermissionMode', async (p) => {
     const value = permissionMode(p.value)!;
-    await requireLive(p.sessionId).setPermissionMode(value);
+    const live = requireLive(p.sessionId);
+    deps.modeChosen?.(p.sessionId);
+    await live.setPermissionMode(value);
     return {};
   });
 
@@ -1914,7 +2013,13 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     // Keep an agent switch from taking the thread during a native goal mutation.
     deps.transferLocks.lock(sessionId, 'codex.goal');
     try {
-      const apply = () => live.codexGoal(action);
+      const apply = async () => {
+        // A goal starts turns as a message does.
+        const taken = activateGoal ? deps.ownerWrites?.(sessionId) : undefined;
+        const result = await live.codexGoal(action);
+        taken?.();
+        return result;
+      };
       const result = await (deps.autoResume?.whileWriting(sessionId, apply) ?? apply());
       if (activateGoal && result.goal?.status === 'active') activate(sessionId);
       return result;
@@ -1942,7 +2047,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     const s = host.get(p.sessionId);
     const pending = s
       ?.pendingRequests()
-      .some((r) => r.kind === 'permissionRequest' && r.requestId === p.requestId);
+      .find((r) => r.kind === 'permissionRequest' && r.requestId === p.requestId);
     if (!s || !pending) {
       throw new ServiceError('NOT_FOUND', `No pending request ${p.requestId} in this chat`);
     }
@@ -1952,6 +2057,9 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       ...(p.suggestionIndex === undefined ? {} : { suggestionIndex: p.suggestionIndex }),
       ...(p.updatedInput === undefined ? {} : { updatedInput: p.updatedInput }),
     });
+    if (pending.kind === 'permissionRequest' && choosesMode(pending, p)) {
+      deps.modeChosen?.(p.sessionId);
+    }
     return {};
   });
 
@@ -2092,8 +2200,12 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
   return {
     switchAgent,
     teamRunning: (id) => teams.status(id).running,
+    // At service start a chat cut off before it was indexed is known from the live list only.
+    folderOf: (id) => knownCwd(id) ?? db.listLive().find((c) => c.sessionId === id)?.cwd,
+    createThread,
     send,
     requireRunnable,
+    end: endChat,
     release,
     resumedOrLive: async (id, wanted) => {
       teams.checkSend(id);

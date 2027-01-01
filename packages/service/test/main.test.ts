@@ -201,6 +201,7 @@ describe('startService', () => {
         'files-manage',
         'git',
         'github-pull-requests',
+        'chat-threads',
         'machine-stats',
         'machine-history',
       ],

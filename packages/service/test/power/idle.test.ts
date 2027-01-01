@@ -38,6 +38,7 @@ const rig = (o: { minutes?: number | null } = {}) => {
     external: [] as E[],
     updating: false,
     processes: 0,
+    queued: 0,
     now: 1_000_000,
     minutes: o.minutes === undefined ? 60 : o.minutes,
   };
@@ -46,6 +47,7 @@ const rig = (o: { minutes?: number | null } = {}) => {
     external: () => s.external,
     updating: () => s.updating,
     processes: () => s.processes,
+    queuedThreads: () => s.queued,
     minutes: () => s.minutes,
     now: () => s.now,
   });
@@ -124,6 +126,16 @@ describe('idle: what is busy', () => {
     m.tick();
     expect(m.busy).toBe(false);
     expect(m.idleSince).toBe(s.now);
+  });
+
+  it('a queued thread is busy until it no longer waits', () => {
+    const { s, m } = rig();
+    s.queued = 1;
+    m.tick();
+    expect(m.busy).toBe(true);
+    s.queued = 0;
+    m.tick();
+    expect(m.busy).toBe(false);
   });
 
   it('keeps idleSince while idle and restarts it after a busy spell', () => {
@@ -393,6 +405,7 @@ describe('power on a service', () => {
       headless,
       host: null,
       shell: { pty: null }, // the capability list below doesn't depend on the PTY module
+      memoryLimiter: null, // A local systemd installation must not change this fixture's capabilities.
       // An empty install folder, so a real headless install on this machine can't add `update`.
       update: { installBase: join(dir, 'install'), ...(updater ? { updater } : {}) },
       ...(headless ? { remote: { addresses: ['127.0.0.1'], port: 0 } } : {}),
@@ -464,6 +477,7 @@ describe('power on a service', () => {
       'files-manage',
       'git',
       'github-pull-requests',
+      'chat-threads',
       'power',
       'machine-stats',
       'machine-history',
@@ -503,6 +517,7 @@ describe('power on a service', () => {
       'files-manage',
       'git',
       'github-pull-requests',
+      'chat-threads',
       'machine-stats',
       'machine-history',
     ]);
@@ -623,6 +638,7 @@ describe('power on a service', () => {
         'files-manage',
         'git',
         'github-pull-requests',
+        'chat-threads',
         'machine-stats',
         'machine-history',
       ]);

@@ -11,6 +11,8 @@
         "accent": "teal",
         "autoResume": true,
         "autoTitles": true,
+        "chatThreads": false,
+        "chatThreadsAtOnce": 3,
         "claudePath": null,
         "claudeTodoTools": false,
         "codeFont": "Fira Code x",

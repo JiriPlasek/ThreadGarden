@@ -98,6 +98,13 @@ import type { TimelineObservation } from './timeline-activity.js';
 import { TaskTracker, agentRunning, runningCount, taskEnded, taskRunning } from './tasks.js';
 import type { ThreadgardenContext } from './tg-tools.js';
 import { processToolName } from './process-tools.js';
+import {
+  approvedPlan,
+  declinedPlan,
+  PROPOSE_THREADS,
+  type ThreadApproval,
+  type ThreadGuard,
+} from './thread-tools.js';
 import type { ProcessGuard } from '../processes/agent.js';
 
 /** Threadgarden's record of which sessions have a live process (Task 6 backs it with the db). */
@@ -139,7 +146,11 @@ export const realTimers: Timers = {
 
 export type UserInput = {
   agentContext?: string;
+  /** Called once when the agent will never read the message: `agentContext` was lost with it. */
+  onUnread?: () => void;
   text: string;
+  /** Written by the service, not the user: never given back to their draft (`onAutomaticReturned`). */
+  automatic?: true;
   /** `number`: the image's `[Image #N]` tag in `text`, when it has one. */
   images?: { mediaType: string; dataBase64: string; number?: number }[];
 };
@@ -194,6 +205,11 @@ export type LiveSessionDeps = {
    * Called before `chatFinished` is emitted. A throw is reported.
    */
   onYourTurn?: (sessionId: string, at: number) => void;
+  /**
+   * The turn the user (or the service) interrupted is over, and nothing queued
+   * follows it: `onTurnEnded` does not tell of it. A throw is reported.
+   */
+  onTurnStopped?: (sessionId: string) => void;
   /**
    * The user sent a message (queued or not), at `at`: the chat moves up the
    * sidebar. Streamed output never calls it. A throw is reported.
@@ -272,6 +288,8 @@ export type LiveSessionDeps = {
    * emitted, so they are in the saved draft first. A throw is reported.
    */
   onReturned?: (sessionId: string, messages: ReturnedMessage[]) => void;
+  /** The same for messages the service wrote (`UserInput.automatic`): none of the user's draft. */
+  onAutomaticReturned?: (sessionId: string) => void;
   /**
    * Folders beyond its own a Claude chat's process may read without asking
    * (`additionalDirectories`), asked each time a process starts: a continuation
@@ -285,12 +303,12 @@ export type LiveSessionDeps = {
   openTabs?: (sessionId: string) => readonly string[];
   /**
    * What else the chat's `threadgarden` tools may use: its folder's Processes
-   * panel and its scheduled sends (`ThreadgardenContext`), asked at each start.
+   * panel, its scheduled sends and its threads (`ThreadgardenContext`), asked at each start.
    */
   tgTools?: (
     sessionId: string,
     cwd: string,
-  ) => Pick<ThreadgardenContext, 'processes' | 'followUps'>;
+  ) => Pick<ThreadgardenContext, 'processes' | 'followUps' | 'threads'>;
   // ── MCP servers ──
   /** A process started (`system/init`): its MCP servers may have changed. A throw is reported. */
   onMcpChange?: (sessionId: string) => void;
@@ -363,6 +381,8 @@ export const ITEMS_COALESCE_MS = 33;
  */
 export const AGENT_WAKE_GRACE_MS = 30_000;
 export const DEFAULT_DENY_MESSAGE = 'Denied by user in Threadgarden';
+/** What the id of a request about a plan of threads begins with. */
+const PLAN_REQUEST = 'threads-';
 
 type PermissionItem = Extract<ChatItem, { kind: 'permissionRequest' }>;
 type UserItem = Extract<ChatItem, { kind: 'user' }>;
@@ -370,6 +390,8 @@ type Pending = {
   item: PermissionItem;
   suggestions: PermissionUpdate[];
   what: string;
+  /** Only a plan raised by threadGuard needs its answer checked before publication. */
+  checkPlan?: (input: unknown) => ThreadApproval;
   settle(r: PermissionResult): void;
 };
 type Rec = Record<string, unknown>;
@@ -454,7 +476,8 @@ export class LiveSession {
   private id = '';
   private dir = '';
   private session: AgentSession | null = null;
-  private processCalls = new AbortController();
+  /** Cancels the process and thread tool calls of the turn. */
+  private guardedCalls = new AbortController();
   private normalizer: Normalizer;
   /**
    * Reply timing, recorded as messages stream in (a few numbers per reply, at
@@ -537,6 +560,12 @@ export class LiveSession {
    * queued one does. Its bubble stays: the transcript has no way to drop an item.
    */
   private sentDirect?: UserItem;
+  /** `UserInput.onUnread` of the messages that weren't read yet, by message id. */
+  private readonly unreadCalls = new Map<string, () => void>();
+  /** Messages the service wrote (`UserInput.automatic`). */
+  private readonly automatic = new WeakSet<UserItem>();
+  /** The one of them that went straight to the agent, until there is a sign that it was read. */
+  private unread?: UserItem;
   /**
    * This Claude Code reports when it takes up each message (`command_lifecycle`).
    * Without that (an older CLI) queued messages join the transcript at the
@@ -572,6 +601,7 @@ export class LiveSession {
   /** The process whose account info was requested (once per process, after init). */
   private authAskedOf: AgentSession | null = null;
   private ended: Promise<void> = Promise.resolve();
+  private exited: Promise<void> = Promise.resolve();
   // chat.items coalescing
   private readonly buffered = new Map<string, ChatItem>();
   private bufferedReplace = false;
@@ -857,9 +887,14 @@ export class LiveSession {
     return '';
   }
 
-  /** Resolves when the message pump has stopped (process gone). */
+  /** Resolves when the message pump has stopped; the process may take seconds more (`whenExited`). */
   whenEnded(): Promise<void> {
     return this.ended;
+  }
+
+  /** Resolves when the agent's process is gone, as far as its adapter can tell. */
+  whenExited(): Promise<void> {
+    return this.exited;
   }
 
   snapshot(tail: number): LiveSnapshot {
@@ -935,6 +970,8 @@ export class LiveSession {
       ...(images.length > 0 ? { images } : {}),
       ts: this.deps.now(),
     };
+    if (input.automatic) this.automatic.add(item);
+    if (input.onUnread) this.unreadCalls.set(uuid, input.onUnread);
     this.raiseSortAt(item.ts);
     this.guard('onUserMessage', () => this.deps.onUserMessage?.(this.id, item.ts));
     this.noteActivity();
@@ -944,6 +981,7 @@ export class LiveSession {
     } else {
       this.userTurnAgents = this.runningAgentIds();
       this.sentDirect = item;
+      this.unread = input.automatic || input.onUnread ? item : undefined;
       this.pushItems([item], false);
       this.setStatus('working');
     }
@@ -969,6 +1007,7 @@ export class LiveSession {
     if (!cancelled) throw notQueued();
     // Claude Code's `cancelled` frame usually came first and dropped it already.
     this.dropQueued(id);
+    this.neverRead(id);
     return returned(message);
   }
 
@@ -984,7 +1023,7 @@ export class LiveSession {
   async interrupt(): Promise<void> {
     const session = this.session;
     if (!session) return;
-    this.cancelProcessCalls();
+    this.cancelGuardedCalls();
     // Nor is a turn end waiting for the chat's agents (`resultArrived`).
     this.stopAwaitingAgents();
     const turn = BUSY.has(this.statusValue);
@@ -1123,6 +1162,12 @@ export class LiveSession {
     if (d.decision === 'deny') {
       const message = d.reason?.trim() ? d.reason : DEFAULT_DENY_MESSAGE;
       this.finish(requestId, 'denied', { behavior: 'deny', message });
+      return;
+    }
+    // Check the raw input: omitted means "as proposed", malformed must stay invalid.
+    const approval = p.checkPlan?.(d.updatedInput);
+    if (approval && 'refused' in approval) {
+      this.finish(requestId, 'denied', { behavior: 'deny', message: approval.refused });
       return;
     }
     const r: PermissionResult = { behavior: 'allow' };
@@ -1291,6 +1336,7 @@ export class LiveSession {
         openTabs: () => this.deps.openTabs?.(this.id) ?? [],
         ...this.deps.tgTools?.(this.id, this.dir),
         processGuard: (signal) => this.processGuard(session, signal),
+        threadGuard: (signal) => this.threadGuard(session, signal),
       },
       ...(promptSuggestions === true ? { promptSuggestions } : {}),
       ...(dirs?.length ? { additionalDirectories: dirs } : {}),
@@ -1308,6 +1354,9 @@ export class LiveSession {
     this.guard('registry.markLive', () => this.deps.registry.markLive(this.id, this.dir));
     this.guard('loops', () => this.deps.loops?.started(this.id));
     this.ended = this.pump(session).catch((err: unknown) => this.report(err, 'message pump'));
+    this.exited = this.ended
+      .then(() => session.exited?.())
+      .catch((err: unknown) => this.report(err, 'process exit'));
   }
 
   private async pump(session: AgentSession): Promise<void> {
@@ -1420,7 +1469,7 @@ export class LiveSession {
 
   private handle(m: SDKMessage): void {
     if (this.isAppendEcho(m) || this.isBlockedRun(m)) return;
-    if (m.type === 'result') this.cancelProcessCalls();
+    if (m.type === 'result') this.cancelGuardedCalls();
     if (this.deps.onMessage)
       this.guard('onMessage', () => this.deps.onMessage!(this.id, this.cwd, m));
     // Task tracking does not depend on rendering: a message the normalizer
@@ -1851,18 +1900,51 @@ export class LiveSession {
 
   // ── permissions ─────────────────────────────────────────────────────────
 
-  private cancelProcessCalls(): void {
-    this.processCalls.abort();
-    this.processCalls = new AbortController();
+  private cancelGuardedCalls(): void {
+    this.guardedCalls.abort();
+    this.guardedCalls = new AbortController();
+  }
+
+  /** Ends a tool call of `session` with its turn, its process or (`upstream`) the call itself. */
+  private callSignal(session: AgentSession, upstream?: AbortSignal): AbortSignal {
+    const local =
+      this.session === session && !this.interruptRequested
+        ? this.guardedCalls.signal
+        : AbortSignal.abort();
+    return upstream ? AbortSignal.any([local, upstream]) : local;
+  }
+
+  /** Plans of threads always ask here, even when the SDK bypasses permission prompts. */
+  private threadGuard(session: AgentSession, upstream?: AbortSignal): ThreadGuard {
+    const signal = this.callSignal(session, upstream);
+    return {
+      signal,
+      approve: async (proposal) => {
+        const requestId = `${PLAN_REQUEST}${randomUUID()}`;
+        const count = proposal.threads.length;
+        let checked: ThreadApproval | undefined;
+        const answer = await this.askPermission(
+          PROPOSE_THREADS,
+          proposal,
+          {
+            requestId,
+            toolUseID: requestId,
+            signal,
+            title: `Start ${count} ${count === 1 ? 'thread' : 'threads'}?`,
+          },
+          (input) => (checked = approvedPlan(proposal, input)),
+        );
+        // A validation refusal belongs to the service, not to the owner's feedback.
+        if (checked) return checked;
+        const said = answer.behavior === 'deny' ? answer.message : undefined;
+        return declinedPlan(said === DEFAULT_DENY_MESSAGE ? undefined : said);
+      },
+    };
   }
 
   /** Process tools always ask here, even when the SDK bypasses permission prompts. */
   private processGuard(session: AgentSession, upstream?: AbortSignal): ProcessGuard {
-    const local =
-      this.session === session && !this.interruptRequested
-        ? this.processCalls.signal
-        : AbortSignal.abort();
-    const signal = upstream ? AbortSignal.any([local, upstream]) : local;
+    const signal = this.callSignal(session, upstream);
     return {
       signal,
       writable: () => {
@@ -1899,7 +1981,15 @@ export class LiveSession {
     };
   }
 
-  private readonly canUseTool: CanUseTool = (toolName, input, options) => {
+  private readonly canUseTool: CanUseTool = (toolName, input, options) =>
+    this.askPermission(toolName, input, options);
+
+  private askPermission(
+    toolName: string,
+    input: Rec,
+    options: Parameters<CanUseTool>[2],
+    checkPlan?: Pending['checkPlan'],
+  ): Promise<PermissionResult> {
     const { requestId, signal } = options;
     const cancelled: PermissionResult = { behavior: 'deny', message: 'Request cancelled' };
     if (!this.session || signal.aborted) return Promise.resolve(cancelled);
@@ -1930,6 +2020,7 @@ export class LiveSession {
         item,
         suggestions,
         what,
+        ...(checkPlan && { checkPlan }),
         settle: (r) => {
           signal.removeEventListener('abort', onAbort);
           resolve(r);
@@ -1940,7 +2031,7 @@ export class LiveSession {
       this.setStatus('needsYou');
       this.out({ event: 'needsYou', data: { ...this.describeChat(), what } });
     });
-  };
+  }
 
   /** Session id, title and project name for notifications (`describe`, else first message / cwd). */
   private describeChat(): { sessionId: string; title: string; projectName: string } {
@@ -2064,7 +2155,10 @@ export class LiveSession {
       if (!this.lifecycleFrames) this.takeUp(this.waiting.keys());
       return;
     }
-    if (interrupted) return;
+    if (interrupted) {
+      this.guard('onTurnStopped', () => this.deps.onTurnStopped?.(this.id));
+      return;
+    }
     this.turnEnded(this.awaitsAgents(userAgents));
   }
 
@@ -2120,6 +2214,7 @@ export class LiveSession {
   private noteQueue(m: SDKMessage): void {
     const x: unknown = m;
     if (!isRec(x)) return;
+    this.noteRead(x);
     if (x.type === 'command_lifecycle') {
       this.lifecycleFrames = true;
       const id = str(x.command_uuid);
@@ -2147,6 +2242,35 @@ export class LiveSession {
     if (listed && Array.isArray(x.user_message_uuids)) {
       this.takeUp(x.user_message_uuids.filter((u): u is string => typeof u === 'string'));
     }
+  }
+
+  /**
+   * Whether `unread` was read: Claude Code says so (`command_lifecycle`). A
+   * version without those frames shows it by its turn's output, and any turn's
+   * end counts: better one unread report lost than one acted on twice.
+   */
+  private noteRead(x: Rec): void {
+    const unread = this.unread;
+    if (!unread) return;
+    const isTaken =
+      x.type === 'command_lifecycle'
+        ? x.command_uuid === unread.id && (x.state === 'started' || x.state === 'completed')
+        : x.type === 'result'
+          ? x.startup_failure_reason === undefined
+          : (x.type === 'assistant' || x.type === 'stream_event') &&
+            !this.lifecycleFrames &&
+            !x.parent_tool_use_id &&
+            x.codex_activity_only !== true;
+    if (!isTaken) return;
+    this.unread = undefined;
+    this.unreadCalls.delete(unread.id);
+  }
+
+  /** The message `id` is lost to the agent, and with it what the service had put in it. */
+  private neverRead(id: string): void {
+    const call = this.unreadCalls.get(id);
+    this.unreadCalls.delete(id);
+    if (call) this.guard('onUnread', call);
   }
 
   /**
@@ -2179,6 +2303,7 @@ export class LiveSession {
     for (const [id, item] of this.waiting) {
       if (!taken.has(id)) continue;
       this.waiting.delete(id);
+      this.unreadCalls.delete(id);
       items.push(item);
     }
     if (items.length === 0) return;
@@ -2193,6 +2318,8 @@ export class LiveSession {
   private cancelQueued(id: string): void {
     const direct = this.sentDirect?.id === id ? this.sentDirect : undefined;
     if (direct) this.sentDirect = undefined;
+    if (this.unread?.id === id) this.unread = undefined; // given back below
+    this.neverRead(id);
     const message = this.waiting.get(id) ?? direct;
     if (!message) return;
     this.dropQueued(id);
@@ -2208,12 +2335,28 @@ export class LiveSession {
     this.endHoldIfDone();
   }
 
+  /**
+   * The service is stopping without ending this process: messages the service
+   * wrote that weren't read yet are given back now, the user's stay as they are.
+   */
+  returnAutomatic(): void {
+    const messages = [...(this.unread ? [this.unread] : []), ...this.waiting.values()];
+    this.unread = undefined;
+    for (const id of [...this.unreadCalls.keys()]) this.neverRead(id);
+    const automatic = messages.filter((m) => this.automatic.has(m));
+    if (automatic.length > 0) this.giveBack(automatic);
+  }
+
   /** The process is gone: what Claude never read goes back to the user. */
   private abandonQueued(): void {
     this.holding = false;
     this.heldOpen.clear();
-    if (this.waiting.size === 0) return;
-    const messages = [...this.waiting.values()];
+    // The user's own stays in the chat, where they see that nothing answered it.
+    const direct = this.unread && this.automatic.has(this.unread) ? [this.unread] : [];
+    const messages = [...direct, ...this.waiting.values()];
+    this.unread = undefined;
+    for (const id of [...this.unreadCalls.keys()]) this.neverRead(id);
+    if (messages.length === 0) return;
     this.waiting.clear();
     this.publishStatus();
     this.giveBack(messages);
@@ -2221,7 +2364,11 @@ export class LiveSession {
 
   /** Messages Claude will never read: into the saved draft, then to the UI's message box. */
   private giveBack(messages: UserItem[]): void {
-    const back = messages.map(returned);
+    const own = messages.filter((m) => !this.automatic.has(m));
+    if (own.length < messages.length)
+      this.guard('onAutomaticReturned', () => this.deps.onAutomaticReturned?.(this.id));
+    if (own.length === 0) return;
+    const back = own.map(returned);
     this.guard('onReturned', () => this.deps.onReturned?.(this.id, back));
     this.out({ event: 'messagesReturned', data: { sessionId: this.id, messages: back } });
   }
@@ -2260,7 +2407,7 @@ export class LiveSession {
   }
 
   private cancelAllPending(): void {
-    this.cancelProcessCalls();
+    this.cancelGuardedCalls();
     for (const id of [...this.pending.keys()]) {
       this.finish(id, 'cancelled', {
         behavior: 'deny',

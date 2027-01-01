@@ -191,6 +191,11 @@ export class ExternalPoller {
     }
   }
 
+  /** Asks both sources now, whatever the setting, and leaves the polled list alone. */
+  look(): Promise<{ list: ExternalSession[]; available: { claude: boolean; codex: boolean } }> {
+    return this.fetchSources(true, true);
+  }
+
   /**
    * Polls now (joins a poll already running); never rejects. `freshCodex` asks
    * Codex's runtime even when its last reading is recent; it waits for a poll in

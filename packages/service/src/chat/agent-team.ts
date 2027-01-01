@@ -7,6 +7,7 @@ import type { LiveSession } from './live-session.js';
 import {
   DEFAULT_GOAL_TURNS,
   TEAM_HANDOFF_MAX,
+  type ChatItem,
   type Params,
   type Result,
   type ReturnedMessage,
@@ -573,6 +574,16 @@ export function turnFinished(session: LiveSession): boolean {
   return true;
 }
 
+/** The main agent's last finished text since the last message to it; '' when there is none. */
+export const replyIn = (items: readonly ChatItem[]): string => {
+  for (const item of [...items].reverse()) {
+    if (item.kind === 'user') break;
+    if (item.kind === 'assistantText' && !item.parentToolUseId && !item.streaming)
+      return item.markdown;
+  }
+  return '';
+};
+
 export async function teamReply(
   session: LiveSession,
   wanted: () => boolean,
@@ -586,10 +597,5 @@ export async function teamReply(
     }
     await delay(250, undefined, { ref: false });
   }
-  for (const item of session.snapshot(100).items.reverse()) {
-    if (item.kind === 'user') break;
-    if (item.kind === 'assistantText' && !item.parentToolUseId && !item.streaming)
-      return item.markdown;
-  }
-  return '';
+  return replyIn(session.snapshot(100).items);
 }

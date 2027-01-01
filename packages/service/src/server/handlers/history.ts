@@ -70,11 +70,12 @@ export const registerHistoryHandlers = (router: Router, deps: HistoryHandlerDeps
       Math.max(1, Math.floor(p.limit)),
       p.cursor,
       listOrderOf(p.order),
+      p.nest === true,
     ),
   );
 
   router.register('sessions.summaries', async (p) => ({
-    items: catalog.summaries(p.sessionIds).map((s) => catalog.withCost(s)),
+    items: catalog.withThreads(catalog.summaries(p.sessionIds)).map((s) => catalog.withCost(s)),
   }));
 
   router.register('search.quick', async (p) => ({ items: quickSearch(p.query, p.limit) }));

@@ -9,6 +9,7 @@ import {
   type Bucket,
   type ChatStatus,
   type ChatSummary,
+  type ChatThread,
   type ExternalInfo,
   type Place,
   type Project,
@@ -110,16 +111,42 @@ export type CatalogOptions = {
   externals?: () => ExternalSession[];
   platform?: NodeJS.Platform;
   gitCommonDir?: GitCommonDir;
+  /**
+   * The project of a thread, or of another chat in a thread's folder, which the
+   * folder doesn't tell once it is removed; undefined for any other chat.
+   */
+  threadProject?: (sessionId: string | undefined, cwd: string) => string | undefined;
   now?: () => number;
   /** Whether a project folder exists (a cached check, see `FolderCheck`); default: always. */
   folderExists?: (path: string) => boolean;
   /** A chat that moved to another machine: kept for reading, never listed or counted. */
   isAway?: (sessionId: string) => boolean;
+  /** Coordinators' threads, for nested lists; default: none. */
+  threads?: CatalogThreads;
+};
+
+export type CatalogThreads = {
+  /** Whether there is any thread: without one, a nested list is an ordinary one. */
+  any(): boolean;
+  /**
+   * The threads among `ids` and those of the coordinators among them, or every
+   * thread, each coordinator's in plan order.
+   */
+  known(ids?: readonly string[]): ChatThread[];
 };
 
 type Entry = { summary: ChatSummary; indexed: boolean };
 /** Whether a query keeps a chat (`Catalog.matcher`). */
 type Keep = (sessionId: string, title: string, projectId: string) => boolean;
+/** What a page that lists threads under their coordinators needs (`Catalog.nesting`). */
+type Nesting = {
+  overlay: Map<string, Entry>;
+  /** The live chats without an index row, which the queries can't see. */
+  unindexed: string[];
+  /** Threads that are no rows of this place: those in the overlay, or all of them for a query. */
+  nested: ReadonlySet<string>;
+  keep: Keep | undefined;
+};
 type Snapshot = { names: Map<string, string>; hidden: string[]; rows: CorpusRow[] };
 
 /** Most full-text content hits a query list merges in. Queries under 3 characters have none. */
@@ -294,6 +321,9 @@ const fromRow = (r: SessionRow, unread = false): ChatSummary => ({
   ...bucketFields(r),
 });
 
+const unindexedIn = (overlay: Map<string, Entry>): string[] =>
+  [...overlay].flatMap(([id, e]) => (e.indexed ? [] : [id]));
+
 /** One row of the quick-search corpus. */
 export type CorpusRow = {
   sessionId: string;
@@ -317,9 +347,11 @@ export class Catalog {
   private readonly externals: () => ExternalSession[];
   private readonly platform: NodeJS.Platform;
   private readonly gitCommonDir: GitCommonDir;
+  private readonly threadProject: NonNullable<CatalogOptions['threadProject']>;
   private readonly now: () => number;
   private readonly folderExists: (path: string) => boolean;
   private readonly isAway: (sessionId: string) => boolean;
+  private readonly threads: CatalogThreads | undefined;
   private readonly projectIds = new Map<string, string>();
   private cache: Snapshot | undefined;
   /** The project order `projects()` last returned (ids, joined), for `projectOrderChanged`. */
@@ -331,9 +363,11 @@ export class Catalog {
     this.externals = o.externals ?? (() => []);
     this.platform = o.platform ?? process.platform;
     this.gitCommonDir = o.gitCommonDir ?? defaultGitCommonDir;
+    this.threadProject = o.threadProject ?? (() => undefined);
     this.now = o.now ?? Date.now;
     this.folderExists = o.folderExists ?? (() => true);
     this.isAway = o.isAway ?? (() => false);
+    this.threads = o.threads;
   }
 
   /** Drops the cached titles/project names; call after anything that changes them. */
@@ -366,6 +400,10 @@ export class Catalog {
    * One page of a place, in `order` (see `stablePage` and `statusPage`). A
    * query keeps the chats whose title or project name has it, or (3
    * characters or more) whose text does (at most `CONTENT_HIT_CAP`).
+   *
+   * `nest` lists threads under their coordinator (`ChatSummary.threads`), which
+   * a query that matches one of them finds; Needs you and Running still list
+   * each by itself.
    */
   list(
     place: Place,
@@ -373,17 +411,90 @@ export class Catalog {
     limit: number,
     cursor?: string,
     order: ListOrder = 'stable',
+    nest = false,
   ): Page {
     const snap = this.snapshot();
     const q = query?.trim();
-    const keep = q ? this.matcher(q, snap) : undefined;
+    const matcher = q ? this.matcher(q, snap) : undefined;
+    const nesting = nest && this.threads?.any() ? this.nesting(place, snap, matcher) : undefined;
+    const keep = nesting ? nesting.keep : matcher;
     const page =
       order === 'stable'
-        ? this.stablePage(place, snap, limit, cursor, keep)
+        ? this.stablePage(place, snap, limit, cursor, keep, nesting)
         : keep
-          ? this.statusSearch(place, keep, snap, limit, cursor)
-          : this.statusPage(place, snap, limit, cursor);
-    return { ...page, items: page.items.map((item) => this.withPair(item)) };
+          ? this.statusSearch(place, keep, snap, limit, cursor, nesting)
+          : this.statusPage(place, snap, limit, cursor, nesting);
+    const items = page.items.map((item) => this.withPair(item));
+    return { ...page, items: nesting ? this.withThreads(items, nesting.overlay) : items };
+  }
+
+  private nesting(place: Place, snap: Snapshot, keep: Keep | undefined): Nesting {
+    const overlay = this.overlay(this.db.unreadTurns());
+    const unindexed = unindexedIn(overlay);
+    // Needs you and Running list every chat by itself.
+    if (!bucketsOf(place)) return { overlay, unindexed, nested: new Set(), keep };
+    if (!keep) {
+      const nested = this.db.nestedThreads([...overlay.keys()], unindexed);
+      return { overlay, unindexed, nested, keep };
+    }
+    const threads = new Map(this.threads?.known().map((t) => [t.sessionId, t]));
+    const nested = this.db.nestedThreads([...threads.keys()], unindexed);
+    const rows = new Map(
+      snap.rows.flatMap((r) => (nested.has(r.sessionId) ? [[r.sessionId, r] as const] : [])),
+    );
+    const found = new Set<string>();
+    for (const id of nested) {
+      const { title, coordinatorId } = threads.get(id)!;
+      const chat = overlay.get(id)?.summary ?? rows.get(id);
+      if (keep(id, chat?.title ?? title, chat?.projectId ?? '')) found.add(coordinatorId);
+    }
+    return {
+      overlay,
+      unindexed,
+      nested,
+      keep: (id, title, projectId) =>
+        !nested.has(id) && (found.has(id) || keep(id, title, projectId)),
+    };
+  }
+
+  /**
+   * The summaries with what ties threads and coordinators: a coordinator's
+   * nested `threads`, and `threadOf` for a thread whose coordinator is here.
+   */
+  withThreads(items: ChatSummary[], overlay?: Map<string, Entry>): ChatSummary[] {
+    if (items.length === 0 || !this.threads?.any()) return items;
+    const known = this.threads.known(items.map((s) => s.sessionId));
+    if (known.length === 0) return items;
+    const live = overlay ?? this.overlay(new Map(), true);
+    const nested = this.db.nestedThreads(
+      known.map((t) => t.sessionId),
+      unindexedIn(live),
+    );
+    const ids = [...new Set(known.flatMap((t) => [t.sessionId, t.coordinatorId]))];
+    // `matching`, so without a coordinator that moved away: its threads are ordinary chats.
+    const rows = this.db.listSessions({ matching: ids }, ids.length, undefined, {
+      tokens: false,
+    }).items;
+    const titles = new Map(rows.map((r) => [r.sessionId, titleFor(r)]));
+    const titleOf = (id: string) => live.get(id)?.summary.title ?? titles.get(id);
+    const coordinators = new Map(known.map((t) => [t.sessionId, t.coordinatorId]));
+    const threadsOf = new Map<string, ChatThread[]>(known.map((t) => [t.coordinatorId, []]));
+    for (const t of known) {
+      if (!nested.has(t.sessionId)) continue;
+      // The owner may have renamed its chat.
+      threadsOf.get(t.coordinatorId)!.push({ ...t, title: titleOf(t.sessionId) ?? t.title });
+    }
+    return items.map((s) => {
+      const threads = threadsOf.get(s.sessionId);
+      const coordinatorId = coordinators.get(s.sessionId);
+      const title = coordinatorId === undefined ? undefined : titleOf(coordinatorId);
+      return {
+        ...s,
+        ...(threads && { threads }),
+        ...(coordinatorId !== undefined &&
+          title !== undefined && { threadOf: { coordinatorId, title } }),
+      };
+    });
   }
 
   /**
@@ -419,9 +530,10 @@ export class Catalog {
     limit: number,
     cursor: string | undefined,
     keep: Keep | undefined,
+    nesting: Nesting | undefined,
   ): Page {
     const turns = this.db.unreadTurns();
-    const overlay = this.overlay(turns);
+    const overlay = nesting?.overlay ?? this.overlay(turns);
     const matches = (s: ChatSummary): boolean => !keep || keep(s.sessionId, s.title, s.projectId);
     if (place.kind === 'needsYou') {
       return { items: cursor ? [] : this.needsYouList(overlay, turns, 'stable').filter(matches) };
@@ -433,7 +545,7 @@ export class Catalog {
     }
     const kind = keep ? STABLE_KINDS.query : STABLE_KINDS.list;
     const after = decodeStableCursor(cursor, kind);
-    const filter = this.dbFilter(place, [], snap.hidden);
+    const filter = this.dbFilter(place, [], snap.hidden, nesting);
     if (keep) {
       filter.matching = snap.rows
         .filter(
@@ -455,6 +567,7 @@ export class Catalog {
       (sidebarTime(s) === after.at && s.sessionId > after.id);
     const unindexed = [...overlay.values()].flatMap((e) =>
       !e.indexed &&
+      !nesting?.nested.has(e.summary.sessionId) &&
       this.inPlace(place, e.summary.projectId, e.summary.bucket, snap.hidden) &&
       matches(e.summary) &&
       beyond(e.summary)
@@ -475,19 +588,30 @@ export class Catalog {
    * keyset-paged and excluding the overlay ids captured in the cursor (Ruling
    * R15), so a status change between pages can neither duplicate nor skip a row.
    */
-  private statusPage(place: Place, snap: Snapshot, limit: number, cursor?: string): Page {
+  private statusPage(
+    place: Place,
+    snap: Snapshot,
+    limit: number,
+    cursor: string | undefined,
+    nesting: Nesting | undefined,
+  ): Page {
     const turns = this.db.unreadTurns();
     const first = cursor === undefined;
-    const overlay = first ? this.overlay(turns) : new Map<string, Entry>();
+    const overlay = first ? (nesting?.overlay ?? this.overlay(turns)) : new Map<string, Entry>();
     if (place.kind === 'needsYou') {
       return { items: first ? this.needsYouList(overlay, turns, 'status') : [] };
     }
-    const over = first ? this.overlayFor(place, overlay, snap.hidden, 'status') : [];
+    const over = first
+      ? this.overlayFor(place, overlay, snap.hidden, 'status').filter(
+          (s) => !nesting?.nested.has(s.sessionId),
+        )
+      : [];
     if (place.kind === 'running') return { items: over };
 
     const page = decodeCursor(cursor, 'd');
     const excluded = first ? [...overlay.keys()] : page.ids;
-    const rows = this.db.listSessions(this.dbFilter(place, excluded, snap.hidden), limit, page.key);
+    const filter = this.dbFilter(place, excluded, snap.hidden, nesting);
+    const rows = this.db.listSessions(filter, limit, page.key);
     const items = [...over, ...rows.items.map((r) => fromRow(r, turns.has(r.sessionId)))];
     return rows.nextCursor
       ? { items, nextCursor: encodeCursor('d', excluded, rows.nextCursor) }
@@ -681,6 +805,13 @@ export class Catalog {
 
   /** The project a folder belongs to (its git repository, else the folder). */
   projectIdOfCwd(cwd: string): string {
+    return this.projectIdOf(undefined, cwd);
+  }
+
+  private projectIdOf(sessionId: string | undefined, cwd: string): string {
+    // Not cached: a thread's folder may be another thread's later.
+    const thread = this.threadProject(sessionId, cwd);
+    if (thread !== undefined) return thread;
     let id = this.projectIds.get(cwd);
     if (id === undefined) {
       id = projectIdFor(cwd, this.platform, this.gitCommonDir);
@@ -798,7 +929,7 @@ export class Catalog {
       sessionId,
       // Threadgarden's own titles (v1.2 C1); an external session's name is Claude Code's.
       title: titleFor({ ...meta, sdkTitle: title }),
-      projectId: this.projectIdOfCwd(cwd),
+      projectId: this.projectIdOf(sessionId, cwd),
       cwd,
       status: 'unknown',
       preview: '',
@@ -882,7 +1013,12 @@ export class Catalog {
   }
 
   /** The index rows of a project or bucket place, except the overlay's `excludeIds`. */
-  private dbFilter(place: Place, excludeIds: string[], hidden: string[]): SessionFilter {
+  private dbFilter(
+    place: Place,
+    excludeIds: string[],
+    hidden: string[],
+    nesting: Nesting | undefined,
+  ): SessionFilter {
     const buckets = bucketsOf(place);
     return {
       ...(place.kind === 'project'
@@ -890,6 +1026,7 @@ export class Catalog {
         : { excludeProjectIds: hidden }),
       ...(buckets ? { buckets } : {}),
       excludeIds: [...excludeIds, ...this.db.inactiveAgents()],
+      ...(nesting ? { withoutNested: nesting.unindexed } : {}),
     };
   }
 
@@ -919,10 +1056,11 @@ export class Catalog {
     snap: Snapshot,
     limit: number,
     cursor: string | undefined,
+    nesting: Nesting | undefined,
   ): Page {
     const turns = this.db.unreadTurns();
     const first = cursor === undefined;
-    const overlay = first ? this.overlay(turns) : new Map<string, Entry>();
+    const overlay = first ? (nesting?.overlay ?? this.overlay(turns)) : new Map<string, Entry>();
     if (place.kind === 'needsYou') {
       const all = first ? this.needsYouList(overlay, turns, 'status') : [];
       return { items: all.filter((s) => keep(s.sessionId, s.title, s.projectId)) };

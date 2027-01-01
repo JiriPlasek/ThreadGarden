@@ -18,8 +18,10 @@ import {
   listSessions,
   listSubagents,
   query,
+  type SpawnedProcess,
 } from '@anthropic-ai/claude-agent-sdk';
 import { PROCESS_INSTRUCTIONS, TG_PROCESS_TOOLS } from '../chat/process-tools.js';
+import { TG_THREAD_TOOLS, THREAD_INSTRUCTIONS } from '../chat/thread-tools.js';
 import {
   CLAUDE_APPEND,
   createTgServer,
@@ -226,10 +228,19 @@ const inThreadgarden = (
   canUseTool: CanUseTool,
 ): void => {
   const processTools = !!tg.processes?.agent && !!tg.processGuard;
+  const threads = tg.threadGuard && tg.threads?.offered() ? tg.threads : undefined;
+  const askThemselves = [
+    ...(processTools ? TG_PROCESS_TOOLS : []),
+    ...(threads ? TG_THREAD_TOOLS : []),
+  ];
   opts.systemPrompt = {
     type: 'preset',
     preset: 'claude_code',
-    append: processTools ? `${CLAUDE_APPEND} ${PROCESS_INSTRUCTIONS}` : CLAUDE_APPEND,
+    append: [
+      CLAUDE_APPEND,
+      ...(processTools ? [PROCESS_INSTRUCTIONS] : []),
+      ...(threads && threads.refusal() === undefined ? [THREAD_INSTRUCTIONS] : []),
+    ].join(' '),
   };
   opts.mcpServers = {
     [TG_SERVER]: createTgServer({
@@ -238,17 +249,21 @@ const inThreadgarden = (
       processes: tg.processes,
       processGuard: tg.processGuard,
       followUps: tg.followUps,
+      ...(threads ? { threads, threadGuard: tg.threadGuard } : {}),
     }),
   };
+  // With `CLAUDE_AUTO_BACKGROUND_TASKS=1` a call that takes two minutes moves to the
+  // background and the turn ends, which takes the plan away from the owner. This turns
+  // that off for MCP calls alone.
+  if (threads) opts.env = { ...opts.env, CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: '0' };
   opts.allowedTools = [...TG_READ_TOOLS];
   opts.canUseTool = (toolName, input, options) =>
-    // These SDK handlers themselves ask once with the resolved command. A
+    // These SDK handlers themselves ask once, where the owner has to be asked. A
     // configured MCP server using the same name must still ask through Claude.
     isTgReadTool(toolName) ||
-    (processTools &&
-      options.mcpServer?.source === 'sdk' &&
+    (options.mcpServer?.source === 'sdk' &&
       options.mcpServer.name === TG_SERVER &&
-      TG_PROCESS_TOOLS.includes(toolName))
+      askThemselves.includes(toolName))
       ? Promise.resolve({ behavior: 'allow', updatedInput: input })
       : canUseTool(toolName, input, options);
 };
@@ -404,6 +419,16 @@ type LoginUndeclared = {
   claudeOAuthWaitForCompletion(): Promise<unknown>;
 };
 
+/**
+ * The `Query` keeps its process in fields SDK 0.3.314 has but does not declare;
+ * recheck on every SDK update (`test/sdk/process-exit.test.ts` fails when they
+ * are gone). Spawning it ourselves (`spawnClaudeCodeProcess`) would be declared,
+ * but would change how every chat starts and what a failed start says.
+ */
+type ProcessUndeclared = { transport?: { process?: SpawnedProcess } };
+/** Longer than the SDK takes to kill a process it closes (2 s, then 5 s more). */
+const SDK_KILL_MS = 8_000;
+
 class RealSession implements AgentSession {
   private closed = false;
   readonly usage: (() => Promise<unknown>) | undefined;
@@ -411,6 +436,7 @@ class RealSession implements AgentSession {
   readonly mcp: McpControls;
   readonly login: LoginControls;
   private readonly queue: QueueControls;
+  private readonly process: SpawnedProcess | undefined;
 
   constructor(
     private readonly q: Query,
@@ -419,6 +445,7 @@ class RealSession implements AgentSession {
     this.usage = usageReader(q);
     this.getEffort = effortReader(q);
     this.queue = q as unknown as QueueControls;
+    this.process = (q as unknown as ProcessUndeclared).transport?.process;
     const undeclared = q as unknown as McpUndeclared;
     this.mcp = {
       status: () => q.mcpServerStatus(),
@@ -481,6 +508,21 @@ class RealSession implements AgentSession {
     this.closed = true;
     this.input.end();
     this.q.close();
+  }
+
+  exited(): Promise<void> {
+    const p = this.process;
+    return new Promise((resolve) => {
+      if (!p) setTimeout(resolve, SDK_KILL_MS).unref();
+      else if (p.exitCode !== null || p.signalCode != null) resolve();
+      else {
+        p.once('exit', () => resolve());
+        // One that never started has no exit.
+        p.once('error', () => {
+          if (p.exitCode !== null) resolve();
+        });
+      }
+    });
   }
 }
 

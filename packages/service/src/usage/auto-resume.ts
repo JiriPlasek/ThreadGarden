@@ -27,10 +27,21 @@ import { LIMIT_RESET_MARGIN_MS, type ScheduledSend } from '@threadgarden/protoco
 import type { Loops } from '../chat/loops.js';
 import { ServiceError } from '../server/router.js';
 import type { AutoSends, ScheduledSends } from './scheduled.js';
-import { SAME_RESET_MS, type UsageTracker } from './usage.js';
+import {
+  SAME_RESET_MS,
+  USAGE_AUTO_READ_MS,
+  USAGE_READ_INTERVAL_MS,
+  type UsageTracker,
+} from './usage.js';
 
 /** How long a refusal whose reset never became known is kept across restarts. */
 const UNKNOWN_RESET_KEEP_MS = 7 * 24 * 60 * 60_000;
+/**
+ * How long a refused turn counts as going on while its reset isn't known: one
+ * reading by itself (`USAGE_AUTO_READ_MS`) falls into it, also after one that
+ * came too early to know.
+ */
+export const RESET_LEARN_MS = USAGE_AUTO_READ_MS + USAGE_READ_INTERVAL_MS;
 
 type Row = {
   session_id: string;
@@ -76,6 +87,8 @@ export class AutoResumes implements AutoSends {
    * the time of the automatic one it took the place of.
    */
   private readonly asked = new Map<string, number | undefined>();
+  /** When each chat was last refused in this run (`cut_at` keeps the first time). */
+  private readonly refusedAt = new Map<string, number>();
   private settling = false;
   /** Until `start` the tracker doesn't know the stored refusals: no row may go for that. */
   private started = false;
@@ -201,6 +214,19 @@ export class AutoResumes implements AutoSends {
     return r.reset_at === null || r.reset_at + LIMIT_RESET_MARGIN_MS > this.deps.now();
   }
 
+  /**
+   * A usage limit cut the chat off, and it goes on by itself: its automatic
+   * message is still to come or being answered, or waits for a reset that is not
+   * known yet, for `RESET_LEARN_MS`. One learned later still continues the chat.
+   */
+  continues(sessionId: string): boolean {
+    const r = this.row(sessionId);
+    const auto = this.sendOf(r);
+    if (auto) return auto.state !== 'failed';
+    if (r?.wanted !== 1) return false;
+    return this.deps.now() < (this.refusedAt.get(sessionId) ?? r.cut_at) + RESET_LEARN_MS;
+  }
+
   /** `RefusedChat.canResume`: nothing continues the chat at the reset, but asking would. */
   canResume(sessionId: string): boolean {
     const r = this.row(sessionId);
@@ -272,6 +298,7 @@ export class AutoResumes implements AutoSends {
     const wanted =
       t.was !== 'own' && !t.stopped && this.deps.enabled() && !this.deps.parked(sessionId);
     if (!wanted && t.was !== 'own') this.deps.loops?.limitOff(sessionId);
+    this.refusedAt.set(sessionId, now);
     const continuedAfter = t.was === 'auto' ? (known?.reset_at ?? null) : null;
     this.put({
       session_id: sessionId,
@@ -428,6 +455,7 @@ export class AutoResumes implements AutoSends {
   }
 
   private remove(sessionId: string): void {
+    this.refusedAt.delete(sessionId);
     this.deps.raw.prepare('DELETE FROM auto_resumes WHERE session_id = ?').run(sessionId);
   }
 }

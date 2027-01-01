@@ -62,13 +62,15 @@ enum Kind {
     Number,
     /// An integer from 5 to 1440, or null (never).
     Minutes,
+    /// An integer from 1 to 6.
+    ThreadsAtOnce,
     Bool,
     OneOf(&'static [&'static str]),
     CodeFont,
 }
 
 /// Every setting, in the protocol's order, with its default.
-fn fields() -> [(&'static str, Kind, Value); 20] {
+fn fields() -> [(&'static str, Kind, Value); 22] {
     [
         (
             "defaultPermissionMode",
@@ -89,6 +91,8 @@ fn fields() -> [(&'static str, Kind, Value); 20] {
         ("autoResume", Kind::Bool, json!(true)),
         ("claudeTodoTools", Kind::Bool, json!(false)),
         ("nudgeIdleAgents", Kind::Bool, json!(false)),
+        ("chatThreads", Kind::Bool, json!(false)),
+        ("chatThreadsAtOnce", Kind::ThreadsAtOnce, json!(3)),
         ("accent", Kind::OneOf(ACCENTS), json!("graphite")),
         ("darkStyle", Kind::OneOf(DARK_STYLES), json!("default")),
         ("lightStyle", Kind::OneOf(LIGHT_STYLES), json!("default")),
@@ -120,6 +124,10 @@ fn check(kind: Kind, value: &Value, patch: bool) -> Result<Value, &'static str> 
         Kind::Minutes => match integral(value) {
             Some(i) if (5..=1440).contains(&i) => Ok(json!(i)),
             _ => Err("expected a whole number of minutes from 5 to 1440, or null"),
+        },
+        Kind::ThreadsAtOnce => match integral(value) {
+            Some(i) if (1..=6).contains(&i) => Ok(json!(i)),
+            _ => Err("expected a whole number from 1 to 6"),
         },
         Kind::Bool if value.is_boolean() => Ok(value.clone()),
         Kind::Bool => Err("expected true or false"),

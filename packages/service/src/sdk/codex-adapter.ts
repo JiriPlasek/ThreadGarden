@@ -41,6 +41,7 @@ import type {
 import { TurnUsage, codexUsage } from './codex-usage.js';
 import { itemMessages, rec, str, type Rec } from './codex-events.js';
 import { CodexTasks } from './codex-tasks.js';
+import { endCodexLeftovers } from './codex-leftovers.js';
 import { CODEX_INSTRUCTIONS } from '../chat/tg-tools.js';
 import {
   callProcessTool,
@@ -48,6 +49,12 @@ import {
   CODEX_PROCESS_TOOLS,
   PROCESS_INSTRUCTIONS,
 } from '../chat/process-tools.js';
+import {
+  callThreadTool,
+  CODEX_THREAD_TOOLS,
+  codexThreadTool,
+  THREAD_INSTRUCTIONS,
+} from '../chat/thread-tools.js';
 
 /** Explicit equivalents of the supported UI modes. Do not silently reinterpret Claude-only modes. */
 export const codexPermissions = (
@@ -140,11 +147,17 @@ export type CodexTiming = {
    * accepted but ended without reading, before Threadgarden sends it again.
    */
   unreadSteerMs: number;
+  /** For Codex to end what a thread left running, before its process is closed. */
+  cleanMs: number;
+  /** For a chat's old process to go, before the chat is resumed. */
+  leaveMs: number;
 };
 export const CODEX_TIMING: CodexTiming = {
   compactStartMs: 15_000,
   stopCompactMs: 2_000,
   unreadSteerMs: 1_500,
+  cleanMs: 1_000,
+  leaveMs: 5_000,
 };
 
 /** The text of a message's content: a string, or its text blocks. */
@@ -157,6 +170,19 @@ const textOf = (content: unknown): string =>
 
 /** Where a child agent's message nests: its spawn call, its thread, its turn. */
 type ChildContext = { parent_tool_use_id: string; parent_agent_id: string; codex_turn_id?: string };
+
+/** Settles as `p` does, or resolves after `ms`. */
+const atMost = async (p: Promise<unknown>, ms: number): Promise<void> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ms);
+  });
+  try {
+    await Promise.race([p, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
 
 export class CodexSession implements AgentSession {
   readonly messages = new MessageQueue();
@@ -273,6 +299,8 @@ export class CodexSession implements AgentSession {
     private readonly store: CodexStore,
     connect: ConnectCodex,
     private readonly timing: CodexTiming = CODEX_TIMING,
+    /** The chat's processes before this one are gone. */
+    private readonly before: Promise<void> = Promise.resolve(),
     switchedModel = false,
   ) {
     if (!record.preservePermissions) codexPermissions(record.permissionMode);
@@ -293,22 +321,32 @@ export class CodexSession implements AgentSession {
     const developer = this.options.threadgarden
       ? await codexDeveloperInstructions(this.client, this.record.cwd)
       : undefined;
+    // Codex persists dynamic tools at thread/start and restores them on resume, so they are
+    // registered even before opt-in: each call checks whether it may run.
+    const starting = !this.record.threadId;
+    const threads = this.options.threadgarden?.threads;
+    const dynamicTools = [
+      ...(processTools ? CODEX_PROCESS_TOOLS : []),
+      ...(threads ? CODEX_THREAD_TOOLS : []),
+    ];
+    const hasThreadTools = starting ? !!threads : this.record.threadTools;
+    const instructions = [
+      developer,
+      ...(processTools ? [PROCESS_INSTRUCTIONS] : []),
+      ...(hasThreadTools && threads && threads.refusal() === undefined
+        ? [THREAD_INSTRUCTIONS]
+        : []),
+    ].join('\n\n');
+    // Codex refuses a thread its old process still writes ("already has an active writer").
+    if (!starting) await atMost(this.before, this.timing.leaveMs);
     const result = await this.client.request(
       this.record.threadId ? 'thread/resume' : 'thread/start',
       {
         ...(this.record.threadId ? { threadId: this.record.threadId } : {}),
         // Make the same question form available outside Plan mode, including on resume.
         config: { 'features.default_mode_request_user_input': true },
-        // Codex persists dynamic tools at thread/start and restores them on resume.
-        // Register even before opt-in. The manager checks the current folder setting per call.
-        ...(!this.record.threadId && processTools ? { dynamicTools: CODEX_PROCESS_TOOLS } : {}),
-        ...(developer === undefined
-          ? {}
-          : {
-              developerInstructions: processTools
-                ? `${developer}\n\n${PROCESS_INSTRUCTIONS}`
-                : developer,
-            }),
+        ...(starting && dynamicTools.length ? { dynamicTools } : {}),
+        ...(developer === undefined ? {} : { developerInstructions: instructions }),
         ...(this.record.modelProvider ? { modelProvider: this.record.modelProvider } : {}),
         cwd: this.record.cwd,
         ...(codexModel(this.record.model) ? { model: codexModel(this.record.model) } : {}),
@@ -324,6 +362,7 @@ export class CodexSession implements AgentSession {
     );
     this.record.threadId = str(rec(result.thread).id);
     if (!this.record.threadId) throw new Error('Codex returned no thread id');
+    if (starting && threads) this.record.threadTools = true;
     if (/^[0-9a-f-]{36}$/.test(this.record.threadId)) this.record.native = true;
     this.record.nativePath = str(rec(result.thread).path) || this.record.nativePath;
     this.record.historyMode = str(rec(result.thread).historyMode) || this.record.historyMode;
@@ -378,6 +417,8 @@ export class CodexSession implements AgentSession {
       runtimeVersion: this.record.runtimeVersion,
       contextUsage: this.record.contextUsage,
     });
+    // Ended meanwhile: nobody would close it.
+    if (this.closed) return;
     this.taskSource = new CodexTasks(
       this.client,
       () => this.record.threadId!,
@@ -852,8 +893,36 @@ export class CodexSession implements AgentSession {
     this.turnSettings = settings;
   }
 
-  /** As Claude Code's Esc: messages still waiting for a turn are cancelled with the turn. */
+  /**
+   * As Claude Code's Esc: messages still waiting for a turn are cancelled with the turn.
+   * Codex lets the turn's commands run on. In a thread that would go on changing files
+   * after its coordinator and the owner were told that it stopped, so there they end too.
+   */
   async interrupt(): Promise<void> {
+    // Before the turn's end settles them.
+    const { threadId } = this.record;
+    const running = this.options.threadgarden?.isThread
+      ? [...this.commands].flatMap(([id, owner]) => (owner === threadId ? [id] : []))
+      : [];
+    await this.interruptTurn();
+    if (!threadId || running.length === 0 || this.closed || !this.taskSource) return;
+    await this.taskSource.refresh(true);
+    const refused = new Map<string, unknown>();
+    for (const id of running) {
+      if (!this.taskSource.backgrounded(id)) continue;
+      await this.taskSource
+        .stop(`codex-shell-${id}`)
+        .catch((error: unknown) => refused.set(id, error));
+    }
+    await endCodexLeftovers({ threadId, itemIds: running });
+    if (refused.size === 0) return;
+    // It may have ended by itself just before.
+    await this.taskSource.refresh(true);
+    if (this.closed) return;
+    for (const [id, error] of refused) if (this.taskSource.backgrounded(id)) throw error;
+  }
+
+  private async interruptTurn(): Promise<void> {
     this.stopping = true;
     try {
       const pending = this.inputs.splice(0);
@@ -1038,8 +1107,24 @@ export class CodexSession implements AgentSession {
     this.approvals.clear();
     this.approvalThreads.clear();
     for (const id of [...this.partials.keys()]) this.dropPartial(id);
-    this.client.close();
+    void this.leave();
     this.messages.end();
+  }
+
+  /** Closes the process; a thread's leaves no command behind in a folder that may be removed. */
+  private async leave(): Promise<void> {
+    const { threadId } = this.record;
+    if (this.options.threadgarden?.isThread && threadId) {
+      const cleaned = this.client.request('thread/backgroundTerminals/clean', { threadId });
+      // The process may be gone, or an older Codex not know this.
+      await atMost(cleaned, this.timing.cleanMs).catch(() => {});
+      await endCodexLeftovers({ threadId });
+    }
+    this.client.close();
+  }
+
+  async exited(): Promise<void> {
+    await this.client.exited;
   }
 
   historyInfo(): HistoryRevision | undefined {
@@ -1843,32 +1928,32 @@ export class CodexSession implements AgentSession {
       : p;
     try {
       if (dynamic) {
-        const tool = codexProcessTool(str(p.tool));
+        const name = str(p.tool);
         const ctx = this.options.threadgarden;
-        const eligible =
-          tool &&
-          ctx &&
+        // Only a call of this chat's own running turn gets the chat's tools.
+        const own =
           p.namespace == null &&
           !this.stopping &&
           this.activeTurn &&
           p.turnId === this.activeTurn &&
           p.threadId === this.record.threadId &&
-          str(p.callId);
-        const read = tool === 'list_processes' || tool === 'process_output';
+          str(p.callId)
+            ? ctx
+            : undefined;
+        const threadTool = codexThreadTool(name);
+        const processTool = codexProcessTool(name);
+        const read = processTool === 'list_processes' || processTool === 'process_output';
         const writable = !this.record.preservePermissions || this.importedWritable;
+        const no = (text: string) => ({ isError: true, content: [{ text }] });
+        // Thread tools run in read-only chats too: they change no file in this chat's folder.
         const result =
-          eligible && (read || writable)
-            ? await callProcessTool(ctx, tool, p.arguments, controller.signal)
-            : {
-                isError: true,
-                content: [
-                  {
-                    text: eligible
-                      ? 'Process changes are unavailable in read-only mode.'
-                      : 'Unsupported tool or inactive Codex turn.',
-                  },
-                ],
-              };
+          own && threadTool
+            ? await callThreadTool(own, threadTool, p.arguments, controller.signal)
+            : own && processTool
+              ? read || writable
+                ? await callProcessTool(own, processTool, p.arguments, controller.signal)
+                : no('Process changes are unavailable in read-only mode.')
+              : no('Unsupported tool or inactive Codex turn.');
         if (!controller.signal.aborted && !this.closed)
           this.client.reply(id, {
             success: !result.isError,
@@ -2004,6 +2089,8 @@ export class CodexAdapter {
     this.store = new CodexStore(dir);
     this.history = new CodexHistory(this.store, env, connect, shared);
   }
+  /** The newest process of each chat, until it is gone. */
+  private readonly processes = new Map<string, Promise<void>>();
   /** Waits on Codex for the sessions started from now on. */
   timing: CodexTiming = CODEX_TIMING;
   start(options: StartOptions): CodexSession {
@@ -2032,14 +2119,20 @@ export class CodexAdapter {
     }
     record.home ??= options.env.CODEX_HOME || path.join(os.homedir(), '.codex');
     this.store.save(record);
-    return new CodexSession(
+    const session = new CodexSession(
       { ...options, env: { ...options.env, CODEX_HOME: record.home } },
       record,
       this.store,
       this.connect,
       this.timing,
+      this.processes.get(id),
       switchedModel,
     );
+    const gone = Promise.all([this.processes.get(id), session.exited()]).then(() => {
+      if (this.processes.get(id) === gone) this.processes.delete(id);
+    });
+    this.processes.set(id, gone);
+    return session;
   }
   oneShot(options: OneShotOptions, modelProvider?: string): Promise<string> {
     return codexOneShot(options, this.connect, modelProvider, readCodexModels);

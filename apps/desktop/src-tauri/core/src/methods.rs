@@ -540,6 +540,12 @@ pub const REFUSED: &[&str] = &[
     "power.status",
     "power.keepAwake",
     "power.shutdown",
+    // Threads belong to their machine's chats: the phone asks that machine.
+    "chatThreads.list",
+    "chatThreads.stop",
+    "chatThreads.stopAll",
+    "chatThreads.reviewed",
+    "chatThreads.diff",
 ];
 
 #[cfg(test)]

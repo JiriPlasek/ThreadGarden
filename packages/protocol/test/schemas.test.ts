@@ -315,6 +315,12 @@ describe('protocol schemas', () => {
       'codex.signInStatus',
       'codex.signInCancel',
       'codex.signOut',
+      // Coordinator threads (the chat-threads capability)
+      'chatThreads.list',
+      'chatThreads.stop',
+      'chatThreads.stopAll',
+      'chatThreads.reviewed',
+      'chatThreads.diff',
       'alerts.setActive',
       'phoneAccess.get',
       'phoneAccess.set',

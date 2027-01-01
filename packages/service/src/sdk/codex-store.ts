@@ -28,6 +28,8 @@ export type CodexRecord = {
   modelProvider?: string;
   home?: string;
   preservePermissions?: boolean;
+  /** Started with the thread tools, which Codex then keeps. Absent in older records. */
+  threadTools?: boolean;
   runtimeVersion?: string;
   contextUsage?: { used: number; max: number };
   createdAt: number;

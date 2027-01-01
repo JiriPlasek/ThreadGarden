@@ -14,6 +14,7 @@ import {
   TODO_TOOLS_CAPABILITY,
   AWAY_CAPABILITY,
   CHAT_CREATE_EMPTY_CAPABILITY,
+  CHAT_THREADS_CAPABILITY,
   CODEX_FORK_CAPABILITY,
   CODEX_CATALOG_CAPABILITY,
   YAP_CAPABILITY,
@@ -60,7 +61,7 @@ import { saveYapNotes, YapFormatter } from './chat/yap.js';
 import { ChatTitles } from './chat/titles.js';
 import { ChatTopics, TOPIC_OPENING } from './chat/topics.js';
 import { resolveClaudeConfigDir } from './config.js';
-import { acquireInstanceLock, removeDiscovery, writeDiscovery } from './discovery.js';
+import { acquireInstanceLock, isAlive, removeDiscovery, writeDiscovery } from './discovery.js';
 import { ChatFiles } from './files/changes.js';
 import { Definitions } from './files/definition.js';
 import { FileIndex } from './files/file-index.js';
@@ -102,6 +103,7 @@ import { AwayQueue } from './away/queue.js';
 import { registerAwayHandlers } from './server/handlers/away.js';
 import { registerCopyHandlers } from './server/handlers/copies.js';
 import { registerChatHandlers, type ChatHandlers } from './server/handlers/chat.js';
+import { registerChatThreadHandlers } from './server/handlers/chat-threads.js';
 import { registerCodexLoginHandlers } from './server/handlers/codex-login.js';
 import { registerClaudeLoginHandlers } from './server/handlers/claude-login.js';
 import { registerMcpHandlers } from './server/handlers/mcp.js';
@@ -114,6 +116,7 @@ import { killTreeEnv, type KillTreeEnv } from './shell/kill-tree.js';
 import { loadPty, type PtyFactory } from './shell/pty.js';
 import { shellLine, type ShellLine } from './shell/shell-line.js';
 import { diskProjectFiles, type McpProjectFiles } from './mcp/project-files.js';
+import { leaveCodexCommand } from './sdk/codex-leftovers.js';
 import { isCodexSession } from './sdk/providers.js';
 import { busyOf, MoveLocks, registerMoveHandlers, type MoveGit } from './server/handlers/move.js';
 import { makeResumeChecker, registerExternalHandlers } from './server/handlers/external.js';
@@ -152,6 +155,8 @@ import { startWsServer } from './server/ws-server.js';
 import { Loops } from './chat/loops.js';
 import { ScheduledSends } from './usage/scheduled.js';
 import { AutoResumes } from './usage/auto-resume.js';
+import { ThreadWiring } from './coordinator/wiring.js';
+import { Vcs } from './vcs/repo.js';
 import { UsageTracker, accountOf } from './usage/usage.js';
 
 export const IDLE_EXIT_MS = 30 * 60_000;
@@ -393,8 +398,8 @@ export type StartOptions = {
   };
 };
 
-/** How long shutdown waits for a running index pass to reach a stopping point. */
-const INDEXER_STOP_MS = 5_000;
+/** How long shutdown waits for work that uses the database: an index pass, a folder being removed. */
+const DB_WORK_STOP_MS = 5_000;
 
 export type ServiceHandle = {
   port: number;
@@ -432,6 +437,7 @@ export class AlreadyRunningError extends Error {
 }
 
 export const startService = async (opts: StartOptions): Promise<ServiceHandle> => {
+  leaveCodexCommand();
   const { dataDir } = opts;
   const clock = opts.clock ?? Date.now;
   const setTimer = opts.setInterval ?? ((fn, ms) => setInterval(fn, ms));
@@ -448,6 +454,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   // Names on request (`chat.regenerateTitle`) need history to name chats from.
   const resumeCapability = opts.adapter ? [AUTO_RESUME_CAPABILITY] : [];
   const todoToolsCapability = opts.adapter ? [TODO_TOOLS_CAPABILITY] : [];
+  const threadsCapability = opts.adapter ? [CHAT_THREADS_CAPABILITY] : [];
   const titleCapability = opts.adapter ? [TITLE_SUGGEST_CAPABILITY] : [];
   // Files in a chat (protocol 17) need chats to find the folders of; formatting,
   // finding them by their path ending, going to definitions, blame, the
@@ -515,7 +522,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         const external = (opts.externals ?? (() => poller?.snapshot() ?? []))().filter(
           (e) => e.status === 'busy' || e.state === 'working',
         );
-        return chats.length + external.length + (processes?.runningCount() ?? 0);
+        const queued = threads?.queuedCount() ?? 0;
+        return chats.length + external.length + (processes?.runningCount() ?? 0) + queued;
       },
       processCount: () => processes?.runningCount() ?? 0,
       emit: (s) => broadcastRef.fn({ event: 'update.progress', data: s }),
@@ -572,6 +580,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             ...(processes ? [PROCESSES_CAPABILITY] : []),
             ...titleCapability,
             ...filesCapability,
+            ...threadsCapability,
             ...(platform === 'linux' ? [POWER_CAPABILITY] : []),
             ...(canUpdate() ? [UPDATE_CAPABILITY] : []),
             MACHINE_STATS_CAPABILITY,
@@ -604,6 +613,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             ...(processes ? [PROCESSES_CAPABILITY] : []),
             ...titleCapability,
             ...filesCapability,
+            ...threadsCapability,
             MACHINE_STATS_CAPABILITY,
             ...(record ? [MACHINE_HISTORY_CAPABILITY] : []),
           ],
@@ -710,6 +720,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           updating: () => updater.status().state === 'running',
           formatting: () => yap?.model.busy ?? false,
           processes: () => processes?.runningCount() ?? 0,
+          queuedThreads: () => threads?.queuedCount() ?? 0,
           // null is "never"; 60 until the database is open.
           minutes: () => (db ? db.getSettings().idleShutdownMinutes : 60),
           now: clock,
@@ -724,6 +735,9 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   let usage: UsageTracker | undefined;
   let resumes: AutoResumes | undefined;
   let scheduled: ScheduledSends | undefined;
+  let threads: ThreadWiring | undefined;
+  /** The Git panel's and the threads' worktrees': their writes to one repository take turns. */
+  const sharedVcs = new Vcs();
   let loops: Loops | undefined;
   /** The sends look at the chats' statuses; before that, they are the last run's, restored. */
   let sendsStarted = false;
@@ -1079,6 +1093,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           },
           scheduled: () => scheduled?.list() ?? [],
           stopAll: async () => {
+            threads?.cutOff();
             host?.stopAll();
           },
           ...(opts.poweroff
@@ -1186,6 +1201,11 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       const loginRef: { current?: ClaudeLogin } = {};
       /** Continuing chats after a usage limit; set once the scheduled sends exist. */
       const resumesRef: { current?: AutoResumes } = {};
+      /** Coordinator threads; set once the chat handlers exist. */
+      const threadsRef: { current?: ThreadWiring } = {};
+      /** For what may tell of a chat's row: a thread's shows under its coordinator. */
+      const broadcastChats = (e: EventMsg): void =>
+        broadcastRef.fn(threadsRef.current?.withCoordinators(e) ?? e);
       const inactiveAgent = (id: string): boolean => {
         const pair = opened.agentPair(id);
         return pair !== undefined && pair.activeId !== id;
@@ -1203,6 +1223,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       const settleResumes = (): void => {
         try {
           resumesRef.current?.usageChanged();
+          threadsRef.current?.resumesChanged();
         } catch (err) {
           onError(err, 'auto-resume');
         }
@@ -1356,6 +1377,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           store: new ProcessStore(opened.raw, process.platform),
           platform: process.platform,
           emit: (e) => broadcastRef.fn(e),
+          folderReady: async (folder) => threadsRef.current?.requireFolderOf(undefined, folder),
           now: clock,
           timers: opts.sessionTimers ?? realTimers,
           killTree: opts.shell ? (opts.shell.killTree ?? INERT_KILL_TREE) : killTreeEnv(),
@@ -1392,7 +1414,10 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         // scheduled sends (made later below; looked up when a tool runs).
         tgTools: (id, cwd) => {
           const pm = processes;
+          const threadTools = threadsRef.current?.toolsFor(id);
           return {
+            ...(threadTools ? { threads: threadTools } : {}),
+            ...(threadsRef.current?.isThread(id) ? { isThread: true as const } : {}),
             ...(pm
               ? {
                   processes: {
@@ -1451,16 +1476,21 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         // v1.1 "Your turn": Threadgarden's own record of the turn end; lists show the chat unread.
         // A turn end that waits for the chat's agents only moves it up until they are done.
         onTurnEnded: (id, at, ok, yourTurn) => {
-          if (yourTurn) opened.setTurnEnded(id, at);
+          if (yourTurn) threadsRef.current?.noteYourTurn(id, at);
           else opened.raiseSortAt(id, at);
           // A target that failed (a limit, a sign-in) keeps its history for the retry.
           if (ok) handoffs.turnEnded(id);
           emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } });
           const cwd = sessionHost.get(id)?.cwd;
           if (cwd) titlesRef.current?.turnEnded(id, cwd);
+          // A turn that waits for the chat's agents was a success (`onYourTurn`).
+          if (yourTurn) threadsRef.current?.turnEnded(id, ok);
         },
+        onTurnStopped: (id) => threadsRef.current?.turnEnded(id, false),
+        onAutomaticReturned: (id) => threadsRef.current?.returned(id),
         onYourTurn: (id, at) => {
-          opened.setTurnEnded(id, at);
+          threadsRef.current?.turnEnded(id, true);
+          threadsRef.current?.noteYourTurn(id, at);
           emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } });
         },
         // The sidebar moves a chat on the user's messages and on handoffs (the
@@ -1478,7 +1508,10 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           }
         },
         // Files in a chat: a file an edit call is about to change is snapshotted first.
-        onMessage: (id, cwd, m) => chatFiles.noteLive(id, cwd, m),
+        onMessage: (id, cwd, m) => {
+          chatFiles.noteLive(id, cwd, m);
+          threadsRef.current?.noteMessage(id, m);
+        },
         onNeedsYou: (id, at) => opened.raiseSortAt(id, at),
         // Ruling R29: running background tasks put a chat under Running, idle or not.
         onRunningTasks: (id) => emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } }),
@@ -1624,6 +1657,9 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       filesDeps = {
         // The folder of a chat this machine knows by any route.
         cwdOf: async (id) => {
+          // Files, Git and Processes share this lookup. An archived thread's
+          // recorded path can now belong to a different worktree.
+          await threadsRef.current?.requireFolderOf(id);
           const live = sessionHost.get(id)?.cwd;
           if (live) return live;
           const history = historyOf(id);
@@ -1666,11 +1702,12 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
               if (sessionHost.get(id)?.live || opened.getSession(id)) continue;
               resumesRef.current?.forget(id);
               chatLoops.end(id);
+              threadsRef.current?.forget(id);
             }
           }
           if (e.event === 'sessions.changed') topics?.changed();
           if (e.event === 'index.progress') indexing = e.data as typeof indexing;
-          broadcastRef.fn(e);
+          broadcastChats(e);
         },
         {
           onError: (err, ctx) => log.error(`indexer ${JSON.stringify(ctx)}: ${String(err)}`),
@@ -1685,6 +1722,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           // A reply still streaming is no handoff: the chat stays at its last message.
           running: turnRuns,
           historyOf,
+          threadProject: (id, cwd) => threadsRef.current?.projectOf(id, cwd),
           subagentRevisions: async (id) =>
             historyOf(id).sessionStore
               ? chatStore.subagentRevisions(id)
@@ -1699,14 +1737,16 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       indexer = index;
       /** Chat events go to clients; a turn that ended lets deferred indexing run. */
       const emitChat = (e: EventMsg): void => {
+        if (threadsRef.current?.isQuiet(e)) return;
         // Projects sort by their chats' `sortAt`, which a user message or a
         // handoff raises (both come with one of these); throttled.
         if (e.event === 'sessions.changed' || e.event === 'chat.status') {
           projectOrderRef.current?.notify();
         }
-        broadcastRef.fn(e);
+        broadcastChats(e);
         if (e.event === 'chat.status') {
           const { sessionId, status } = e.data as { sessionId: string; status: ChatStatus };
+          threadsRef.current?.statusChanged(sessionId, status);
           if (isCodexSession(sessionId) && ['idle', 'failed', 'paused'].includes(status)) {
             setImmediate(() => {
               void index
@@ -1739,6 +1779,11 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         externals: opts.externals ?? (() => poller?.snapshot() ?? []),
         folderExists: (p) => folders.exists(p),
         isAway: (id) => chatStore.isAway(id),
+        threadProject: (id, cwd) => threadsRef.current?.projectOf(id, cwd)?.projectId,
+        threads: {
+          any: () => threadsRef.current?.lists.any() ?? false,
+          known: (ids) => threadsRef.current?.lists.known(ids) ?? [],
+        },
       });
       catalogRef.current = cat;
       const routing = new RoutingSettingsCheck();
@@ -1768,7 +1813,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         // Ruling R33: never around the provider the user's settings choose.
         routedElsewhere: (cwd) => routing.check(routingSettingsPaths(claudeDir, cwd)),
         titleChanged: (id) => cat.titleChanged(id),
-        emit: (e) => broadcastRef.fn(e),
+        emit: broadcastChats,
         debug: (m) => log.debug(m),
         now: clock,
       });
@@ -1801,7 +1846,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       const bucketList = new Buckets({
         db: opened,
         catalog: cat,
-        emit: (e) => broadcastRef.fn(e),
+        emit: broadcastChats,
         now: clock,
         onChanged: (ids, bucket) => {
           if (bucket === 'archived') {
@@ -1812,6 +1857,12 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           }
           // Put away: it doesn't come back by itself at a limit's reset.
           if (bucket !== 'active') for (const id of ids) resumesRef.current?.off(id);
+          if (bucket === 'archived') threadsRef.current?.archived(ids);
+        },
+        threads: {
+          rows: () => threadsRef.current?.buckets.rows() ?? [],
+          isActive: (id) => threadsRef.current?.buckets.isActive(id) ?? false,
+          end: (ids) => threadsRef.current?.buckets.end(ids),
         },
       });
       buckets = bucketList;
@@ -1851,9 +1902,16 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             startSync?.();
           }
           if (patch.autoResume !== undefined) resumesRef.current?.settingChanged();
+          if (patch.chatThreads === true) threadsRef.current?.turnedOn();
+          if (patch.chatThreadsAtOnce !== undefined) threadsRef.current?.coordinator.limitChanged();
         },
       });
       handoffs.start();
+      // Claude's sign-in is known once a turn failed on it; Codex's only by starting Codex.
+      const signInProblem = (runtime: 'claude' | 'codex'): string | undefined =>
+        runtime === 'claude' && loginRef.current?.state().expired
+          ? `Claude Code isn't signed in on ${machineOf(opened).name}. Sign in, then continue.`
+          : undefined;
       const chatHandlers: ChatHandlers = registerChatHandlers(router, {
         onHistoryRead: (id, messages) => trackerFor(id).observeHistory(id, messages),
         // Ended or moved: no files of it stay watched.
@@ -1875,11 +1933,13 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           scheduledRef.current?.list(id).some((send) => !send.auto && send.state !== 'failed') ??
           false,
         handoffs,
-        // Claude's sign-in is known once a turn failed on it; Codex's only by starting Codex.
-        signInProblem: (runtime) =>
-          runtime === 'claude' && loginRef.current?.state().expired
-            ? `Claude Code isn't signed in on ${machineOf(opened).name}. Sign in, then continue.`
-            : undefined,
+        signInProblem,
+        ownerWrites: (id) => threadsRef.current?.ownerWrites(id) ?? (() => {}),
+        alongWith: (id) => threadsRef.current?.along(id),
+        modeChosen: (id) => threadsRef.current?.modeChosen(id),
+        ownerStopped: (id) => threadsRef.current?.ownerStopped(id),
+        refuseThreads: (id) => threadsRef.current?.refuse(id),
+        requireThreadFolder: async (id, cwd) => threadsRef.current?.requireFolderOf(id, cwd),
         transferLocks: moveLocks,
         host: sessionHost,
         adapter,
@@ -1933,12 +1993,18 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         onError,
       });
       const projectTools = opts.projectTools ?? systemTools;
+      /** Where the owner's chats ran: a thread's folder is no place for anything else. */
+      const recentCwds = () =>
+        opened
+          .recentCwds()
+          .map((r) => r.cwd)
+          .filter((cwd) => !threadsRef.current?.isThreadFolder(cwd));
       maker = new ProjectMaker({
         tools: projectTools,
         store: { get: (k) => opened.getUiState(k), set: (k, v) => opened.setUiState(k, v) },
         headless,
         home: os.homedir(),
-        recentCwds: () => opened.recentCwds().map((r) => r.cwd),
+        recentCwds,
         requireRunnable: chatHandlers.requireRunnable,
       });
       moveHandlers = registerMoveHandlers(router, {
@@ -1948,6 +2014,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         adapter,
         locks: moveLocks,
         catalog: cat,
+        recentCwds,
+        refuseThreads: (id) => threadsRef.current?.refuse(id),
         index,
         release: (id) => {
           resumesRef.current?.forget(id);
@@ -1975,10 +2043,15 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         raw: opened.raw,
         now: clock,
         timers: opts.sessionTimers ?? realTimers,
-        emit: (e) => broadcastRef.fn(e),
-        send: async (sessionId, text, images, wanted) => {
+        emit: (e) => {
+          broadcastRef.fn(e);
+          if (e.event === 'scheduled.changed') threadsRef.current?.resumesChanged();
+        },
+        send: async (sessionId, text, images, wanted, by) => {
           requireScheduledAgent(sessionId);
-          await chatHandlers.send({ sessionId, text, images, wanted });
+          const own = by === 'hand' ? { byOwner: true as const } : {};
+          await chatHandlers.send({ sessionId, text, images, wanted, ...own });
+          if (by === 'auto') threadsRef.current?.autoResumed(sessionId);
           chatLoops.handedOver(sessionId, text);
         },
         auto: () => resumesRef.current,
@@ -2018,6 +2091,55 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       });
       resumes = autoResumes;
       resumesRef.current = autoResumes;
+      let looking: Promise<string[] | null> | undefined;
+      /** Several threads archived together share one look. */
+      const externalFolders = (): Promise<string[] | null> => {
+        looking ??= lookOutside().finally(() => (looking = undefined));
+        return looking;
+      };
+      const lookOutside = async (): Promise<string[] | null> => {
+        let list = opts.externals?.();
+        if (!list) {
+          if (!poller) return [];
+          const hadCodex = poller.providerAvailable('codex');
+          const now = await poller.look();
+          // A source that works on this machine but not now tells nothing.
+          if (externalUsable() && !now.available.claude) return null;
+          if (hadCodex && !now.available.codex) return null;
+          list = now.list;
+        }
+        return list.flatMap((e) => {
+          const runs = e.pid === undefined ? IN_TURN.has(externalStatus(e)) : isAlive(e.pid);
+          return runs ? [e.cwd] : [];
+        });
+      };
+      const threadWiring = new ThreadWiring({
+        raw: opened.raw,
+        vcs: sharedVcs,
+        root: path.join(dataDir, 'worktrees'),
+        host: sessionHost,
+        chats: chatHandlers,
+        settings: () => opened.getSettings(),
+        signInProblem,
+        isShared: (id) => opened.agentPair(id) !== undefined,
+        isElsewhere: (id) => moveLocks.isLocked(id) || chatStore.isAway(id),
+        autoResume: autoResumes,
+        projectOf: (cwd) => cat.projectIdOfCwd(cwd),
+        bucketOf: (id) => opened.metaOf(id).bucket,
+        db: opened,
+        processFolders: () =>
+          (processes?.all() ?? []).flatMap((r) => (r.state === 'ended' ? [] : [r.runFolder])),
+        externalFolders,
+        timers: opts.sessionTimers ?? realTimers,
+        changed: (ids) => emitChat({ event: 'sessions.changed', data: { sessionIds: ids } }),
+        onError,
+        now: clock,
+      });
+      // Before a client or a scheduled send can start a chat.
+      threadWiring.cutOff();
+      threads = threadWiring;
+      threadsRef.current = threadWiring;
+      registerChatThreadHandlers(router, threadWiring);
       registerClaudeLoginHandlers(router, { login: claudeLogin });
       registerUsageHandlers(router, {
         requireScheduledAgent,
@@ -2090,6 +2212,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     if (filesDeps) {
       const chatFolders = filesDeps;
       closeVcs = registerVcsHandlers(router, {
+        vcs: sharedVcs,
         tools: opts.projectTools ?? systemTools,
         cwdOf: (id) => chatFolders.cwdOf(id),
         emit: (e) => broadcastRef.fn(e),
@@ -2131,6 +2254,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     router.register('work.stopAll', async () => {
       resumes?.offAll();
       loops?.endAll();
+      threads?.stopAllWork();
       return { stopped: host?.stopAll() ?? 0 };
     });
 
@@ -2231,14 +2355,14 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   startSync?.();
   poller?.start();
 
-  /** Waits for a running index pass to stop, but not forever. */
-  const stopIndexer = async (): Promise<void> => {
-    if (!indexer) return;
+  /** Waits for work that uses the database to stop, but not forever. */
+  const stopped = async (work: Promise<void> | undefined): Promise<void> => {
+    if (!work) return;
     let timeout: NodeJS.Timeout | undefined;
     await Promise.race([
-      indexer.stop(),
+      work,
       new Promise<void>((resolve) => {
-        timeout = setTimeout(resolve, INDEXER_STOP_MS);
+        timeout = setTimeout(resolve, DB_WORK_STOP_MS);
         timeout.unref?.();
       }),
     ]);
@@ -2281,6 +2405,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         await step('machine history', () => record?.close());
         await step('scheduled sends', () => scheduled?.dispose());
         await step('loops', () => loops?.dispose());
+        // While what the threads said last can still be read, and before the database closes.
+        await step('threads', () => threads?.close());
         // Its links close, and the rows going out wait for the next run.
         await step('away', () => away?.close());
         await step('moves', () => moveHandlers?.close());
@@ -2297,7 +2423,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         await step('poller', () => poller?.stop());
         await step('watcher', () => watcher?.close());
         // No index write may race the database close below.
-        await step('indexer', stopIndexer);
+        await step('indexer', () => stopped(indexer?.stop()));
         // After a move in progress, so the listener it may start is closed too.
         await step('remote server', async () => {
           await following;
@@ -2315,6 +2441,10 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         // No request can start one now; a clone left running would outlive the service.
         await step('clone jobs', () => maker?.close());
         await step('discovery', () => removeDiscovery(dataDir));
+        // A folder half removed would neither work nor be removed later.
+        await step('thread folders', () => stopped(threads?.foldersSettled()));
+        // The chats' processes outlive this: a report none of them has read by now waits again.
+        await step('unread messages', () => host?.returnAutomatic());
         await step('database', () => db?.close());
       } finally {
         await step('lock', () => lock.release());
@@ -2353,6 +2483,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     lastIdleTick = at;
     sweepHolds();
     checkScheduled();
+    // A usage limit's reset that stays unknown is not waited for without end.
+    threads?.resumesChanged();
     checkLoops();
     followAddresses();
     if (resumed && !closing) startFastFollow();
@@ -2392,6 +2524,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         resumes?.offAll();
         loops?.endAll();
       }
+      threads?.cutOff();
       host?.stopAll();
       setImmediate(() => void close('a local client asked it to shut down (service.shutdown)'));
       return {};

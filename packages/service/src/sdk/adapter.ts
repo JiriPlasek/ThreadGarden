@@ -252,6 +252,8 @@ export interface AgentSession {
   /** Claude sessions only (Codex has none). */
   readonly login?: LoginControls;
   close(): void;
+  /** Resolves when the process is gone; asked once `messages` ended, which `close` does at once. */
+  exited?(): Promise<void>;
 }
 
 export interface AgentAdapter {

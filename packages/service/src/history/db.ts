@@ -115,6 +115,11 @@ export type SessionFilter = {
    * array). Unlike `ids`, away chats stay out.
    */
   matching?: readonly string[];
+  /**
+   * Threads listed under their coordinator are left out. The ids are those of
+   * the live chats without a row in `sessions`, which may be coordinators.
+   */
+  withoutNested?: readonly string[];
 };
 
 const KNOWN_BUCKETS: readonly Bucket[] = ['active', 'onHold', 'archived'];
@@ -277,7 +282,27 @@ const toBucketState = (r: Row | undefined): BucketState => {
 const WITH_BUCKET = `sessions s LEFT JOIN chat_buckets b ON b.session_id = s.session_id`;
 
 /** A chat that moved away is kept for reading only: lists and counts leave it out. */
-const NOT_AWAY = `NOT EXISTS (SELECT 1 FROM moved_chats mv WHERE mv.session_id = s.session_id AND mv.state = 'away')`;
+const notAway = (id: string): string =>
+  `NOT EXISTS (SELECT 1 FROM moved_chats mv WHERE mv.session_id = ${id} AND mv.state = 'away')`;
+const NOT_AWAY = notAway('s.session_id');
+
+/** SQL condition: `id` is a chat; the parameter is a JSON array of the live ones not indexed yet. */
+const isChat = (id: string): string =>
+  `(EXISTS (SELECT 1 FROM sessions x WHERE x.session_id = ${id})
+    OR ${id} IN (SELECT value FROM json_each(?)))`;
+
+const isArchived = (id: string): string =>
+  `EXISTS (SELECT 1 FROM chat_buckets x WHERE x.session_id = ${id} AND x.bucket = 'archived')`;
+
+/**
+ * SQL condition: the thread in `t` is listed under its coordinator and is no
+ * row of its own. The coordinator is a chat of this machine, and both are
+ * archived or neither is; a thread that has no chat could be seen nowhere else.
+ * Takes the parameter of `isChat` twice.
+ */
+const NESTED = `${isChat('t.coordinator_id')} AND ${notAway('t.coordinator_id')}
+  AND (${isArchived('t.session_id')} = ${isArchived('t.coordinator_id')}
+    OR NOT ${isChat('t.session_id')})`;
 
 export { SORT_AT_AHEAD_MS };
 
@@ -592,6 +617,13 @@ export class Db implements LiveRegistry {
     notIn('s.project_id', filter.excludeProjectIds, where, params as string[]);
     notIn('s.session_id', filter.excludeIds, where, params as string[]);
     if (filter.buckets) where.push(bucketIn('b.bucket', filter.buckets));
+    if (filter.withoutNested) {
+      where.push(
+        `NOT EXISTS (SELECT 1 FROM chat_threads t WHERE t.session_id = ${id} AND ${NESTED})`,
+      );
+      const unindexed = JSON.stringify(filter.withoutNested);
+      params.push(unindexed, unindexed);
+    }
     if (cursor) {
       const at = cursor.indexOf(':');
       const time = Number(cursor.slice(0, at));
@@ -614,6 +646,19 @@ export class Db implements LiveRegistry {
           nextCursor: `${sidebar ? last.sortAt : last.lastModified}:${last.sessionId}`,
         }
       : { items };
+  }
+
+  /**
+   * Which of `ids` are threads listed under their coordinator (the rule of
+   * `SessionFilter.withoutNested`); `unindexed`: the live chats not indexed yet.
+   */
+  nestedThreads(ids: readonly string[], unindexed: readonly string[]): Set<string> {
+    const live = JSON.stringify(unindexed);
+    const rows = this.stmt(
+      `SELECT t.session_id FROM chat_threads t
+       WHERE t.session_id IN (SELECT value FROM json_each(?)) AND ${NESTED}`,
+    ).all(JSON.stringify(ids), live, live);
+    return new Set(rows.map((r) => r.session_id as string));
   }
 
   /** v1.2: indexed sessions per bucket, optionally leaving out some projects (one query). */

@@ -19,6 +19,7 @@ import {
   SettingsPatchSchema,
   SettingsSchema,
 } from './chat.js';
+import { ChatThreadDiffSchema, ChatThreadSchema } from './chat-threads.js';
 import { ChatItemsEventSchema, ChatStatusEventSchema, ChatTasksEventSchema } from './events.js';
 import {
   ChatItemSchema,
@@ -310,6 +311,11 @@ export const methods = {
        * (`compareChatsByStatus`). A service that predates it ignores it.
        */
       order: z.string().optional(),
+      /**
+       * Lists a coordinator's threads under it (`ChatSummary.threads`). Without
+       * it, or on a service that predates it, the list is as before.
+       */
+      nest: z.boolean().optional(),
     }),
     z.object({ items: z.array(ChatSummarySchema), nextCursor: z.string().optional() }),
   ),
@@ -696,7 +702,9 @@ export const methods = {
    * user); a hold keeps them unread. Refused per chat, listed in
    * `skipped`: `NOT_FOUND` (unknown chat), `LIVE` (archiving a chat Threadgarden is
    * running — the UI asks to end it first, then retries), `RUNNING`
-   * (archiving a chat that runs outside Threadgarden; it would come right back).
+   * (archiving a chat that runs outside Threadgarden; it would come right back),
+   * `THREADS_RUNNING` (archiving a coordinator with threads at work or queued).
+   * An archived coordinator takes its other threads along; `updated` counts them.
    */
   'chat.setBucket': def(
     z.object({
@@ -1315,6 +1323,21 @@ export const methods = {
   ),
   /** Claude Code's `/logout`: signs it out on the machine (and ends a sign-in in progress). */
   'claude.signOut': def(empty, empty),
+  // ── coordinator threads (no protocol bump) ────────────────────────────────
+  // Behind the `chat-threads` capability. Errors: `CHAT_THREADS_ERRORS`.
+  /** A coordinator's threads, in plan order. */
+  'chatThreads.list': def(sessionIdOnly, z.object({ items: z.array(ChatThreadSchema) })),
+  /** Stops one thread; `sessionId` is the thread's. */
+  'chatThreads.stop': def(sessionIdOnly, empty),
+  /** Stops all of a coordinator's threads; `sessionId` is the coordinator's. */
+  'chatThreads.stopAll': def(sessionIdOnly, empty),
+  /** The owner has looked over the thread's work; `sessionId` is the thread's. */
+  'chatThreads.reviewed': def(sessionIdOnly, empty),
+  /** A thread's changed files, and with `path` that file's diff. */
+  'chatThreads.diff': def(
+    sessionIdOnly.extend({ path: z.string().optional() }),
+    ChatThreadDiffSchema,
+  ),
   // ── the phone (no protocol bump: local to the phone's core only) ──────────
   /**
    * The chat on the phone's screen, which the core's alert links leave out;

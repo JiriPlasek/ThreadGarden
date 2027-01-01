@@ -4,13 +4,31 @@
  * run again, and ending holds whose time ran out. Buckets are Threadgarden's own
  * metadata (`threadgarden.db`), never written into Claude Code's data.
  */
-import type { Bucket, ChatStatus, EventMsg, ExternalInfo } from '@threadgarden/protocol';
+import {
+  CHAT_THREADS_ERRORS,
+  type Bucket,
+  type ChatStatus,
+  type ChatSummary,
+  type EventMsg,
+  type ExternalInfo,
+} from '@threadgarden/protocol';
+import type { ThreadRow } from '../coordinator/store.js';
 import type { ExternalSession } from '../external/poller.js';
 import { externalStatus } from '../external/resume-safety.js';
 import { isActiveNow, isPidlessBackground, type Catalog } from './catalog.js';
 import type { Db, ExternalArchive } from './db.js';
 
 const DAY_MS = 86_400_000;
+
+/** Coordinators and their threads: a coordinator takes its threads to the archive with it. */
+export type BucketThreads = {
+  /** Every thread there is. */
+  rows(): Pick<ThreadRow, 'sessionId' | 'coordinatorId'>[];
+  /** The thread works or will by itself; for a coordinator, that it is starting threads. */
+  isActive(sessionId: string): boolean;
+  /** Ends the processes of threads at rest. */
+  end(sessionIds: readonly string[]): void;
+};
 
 export type BucketsOptions = {
   db: Db;
@@ -19,6 +37,7 @@ export type BucketsOptions = {
   now?: () => number;
   /** Chats moved to `bucket` (after the database and the catalog). */
   onChanged?: (sessionIds: readonly string[], bucket: Bucket) => void;
+  threads?: BucketThreads;
 };
 
 export type SetBucketResult = {
@@ -33,12 +52,17 @@ const RUNNING: ReadonlySet<ChatStatus> = new Set(['working', 'needsYou']);
 const externalState = (e: ExternalInfo): string =>
   JSON.stringify([e.kind, e.shortId, e.pid, e.state, e.status, e.waitingFor]);
 
+/** It would come right back from the archive. */
+const runsElsewhere = (s: ChatSummary | undefined): boolean =>
+  !!s?.external && RUNNING.has(s.status) && !isPidlessBackground(s.external);
+
 export class Buckets {
   private readonly db: Db;
   private readonly catalog: Catalog;
   private readonly emit: (e: EventMsg) => void;
   private readonly now: () => number;
   private readonly onChanged: BucketsOptions['onChanged'];
+  private readonly threads: BucketThreads | undefined;
 
   constructor(o: BucketsOptions) {
     this.db = o.db;
@@ -46,6 +70,7 @@ export class Buckets {
     this.emit = o.emit;
     this.now = o.now ?? Date.now;
     this.onChanged = o.onChanged;
+    this.threads = o.threads;
   }
 
   /**
@@ -57,6 +82,10 @@ export class Buckets {
    * changes (`unarchiveRunning`). A hold whose time has already passed ends at
    * once. Archiving also marks the chats seen (Ruling R32), so they leave Needs
    * you unless they wait on the user (a pid-less background one too).
+   *
+   * An archived coordinator takes its threads with it, whose processes are ended
+   * first; while one is at work or queued it is refused (`THREADS_RUNNING`).
+   * `updated` counts those threads too.
    */
   set(
     sessionIds: readonly string[],
@@ -64,23 +93,36 @@ export class Buckets {
     hold: { until?: number | undefined; note?: string | undefined } = {},
   ): SetBucketResult {
     const ids = [...new Set(sessionIds)];
-    const summaries = new Map(this.catalog.summaries(ids).map((s) => [s.sessionId, s]));
+    const threadsOf = bucket === 'archived' ? this.threadsOf() : new Map<string, string[]>();
+    const threadIds = new Set([...threadsOf.values()].flat());
+    const asked = new Set(ids.flatMap((id) => [id, ...(threadsOf.get(id) ?? [])]));
+    const summaries = new Map(this.catalog.summaries([...asked]).map((s) => [s.sessionId, s]));
+    const refusal = (id: string): string | undefined => {
+      const s = summaries.get(id);
+      if (!s) return 'NOT_FOUND';
+      if (bucket !== 'archived') return undefined;
+      const isActive = this.threads?.isActive(id) === true;
+      const own = threadsOf.get(id) ?? [];
+      if (!threadIds.has(id) && (isActive || own.some((t) => this.runs(t, summaries.get(t)))))
+        return CHAT_THREADS_ERRORS.running;
+      if (s.live) return 'LIVE';
+      return isActive || runsElsewhere(s) ? 'RUNNING' : undefined;
+    };
+    const refused = new Map(ids.map((id) => [id, refusal(id)]));
+    // Also those named themselves: with their coordinator they need no question of their own.
+    const along = new Set(
+      ids
+        .filter((id) => refused.get(id) === undefined)
+        .flatMap((id) => threadsOf.get(id) ?? [])
+        .filter((t) => summaries.has(t) && summaries.get(t)!.bucket !== 'archived'),
+    );
     const skipped: SetBucketResult['skipped'] = [];
     const moved: string[] = [];
     const externalArchives = new Map<string, ExternalArchive>();
     const now = this.now();
-    for (const id of ids) {
+    for (const id of new Set([...ids, ...along])) {
       const s = summaries.get(id);
-      let reason: string | undefined;
-      if (!s) reason = 'NOT_FOUND';
-      else if (bucket === 'archived' && s.live) reason = 'LIVE';
-      else if (
-        bucket === 'archived' &&
-        s.external &&
-        RUNNING.has(s.status) &&
-        !isPidlessBackground(s.external)
-      )
-        reason = 'RUNNING';
+      const reason = along.has(id) ? undefined : refused.get(id);
       if (reason) skipped.push({ sessionId: id, reason });
       else {
         moved.push(id);
@@ -95,6 +137,7 @@ export class Buckets {
       }
     }
     if (moved.length > 0) {
+      if (along.size > 0) this.threads?.end([...along]);
       this.db.setBucket(
         moved,
         bucket,
@@ -112,7 +155,8 @@ export class Buckets {
    * `chat.archiveOlder`: archives (or with `dryRun` counts) the active chats
    * last active more than `olderThanDays` ago, of one project or of the
    * Active place (hidden projects left out). Chats in use, pinned (Ruling
-   * R35), unread or back from hold stay. One transaction.
+   * R35), unread or back from hold stay. A thread goes only with its
+   * coordinator. Keep the whole group if any chat is ineligible or a thread is queued.
    */
   archiveOlder(o: { projectId?: string | undefined; olderThanDays: number; dryRun?: boolean }): {
     archived: number;
@@ -123,11 +167,39 @@ export class Buckets {
       .overlaySummaries()
       .filter((s) => isActiveNow(s) || s.lastActivity >= before)
       .map((s) => s.sessionId);
-    const ids = this.db.archiveOlder({
+    const query = {
       before,
       ...(o.projectId === undefined
         ? { excludeProjectIds: this.hiddenProjects() }
         : { projectId: o.projectId }),
+    };
+    const threadsOf = this.threadsOf();
+    if (threadsOf.size > 0) {
+      // Apply the same age, pin, bucket and activity checks to every chat first.
+      const eligible = new Set(this.db.archiveOlder({ ...query, excludeIds: keep, dryRun: true }));
+      const ending: string[] = [];
+      for (const [id, own] of threadsOf) {
+        if (!eligible.has(id)) {
+          keep.push(...own);
+          continue;
+        }
+        const known = new Map(this.catalog.summaries(own).map((s) => [s.sessionId, s]));
+        // A thread can be queued without a chat yet. Already archived children stay put.
+        const children = own.filter((t) => known.has(t) && known.get(t)!.bucket !== 'archived');
+        if (
+          this.threads?.isActive(id) ||
+          own.some((t) => this.runs(t, known.get(t))) ||
+          children.some((t) => !eligible.has(t))
+        ) {
+          keep.push(id, ...own);
+        } else {
+          ending.push(...children);
+        }
+      }
+      if (!o.dryRun && ending.length > 0) this.threads?.end(ending);
+    }
+    const ids = this.db.archiveOlder({
+      ...query,
       excludeIds: keep,
       ...(o.dryRun ? { dryRun: true } : {}),
     });
@@ -189,6 +261,20 @@ export class Buckets {
         },
       });
     }
+  }
+
+  /** Each coordinator's threads. */
+  private threadsOf(): Map<string, string[]> {
+    const out = new Map<string, string[]>();
+    for (const { sessionId, coordinatorId } of this.threads?.rows() ?? []) {
+      out.set(coordinatorId, [...(out.get(coordinatorId) ?? []), sessionId]);
+    }
+    return out;
+  }
+
+  /** The thread is at work, here or in a terminal, or queued. */
+  private runs(threadId: string, s: ChatSummary | undefined): boolean {
+    return this.threads?.isActive(threadId) === true || runsElsewhere(s);
   }
 
   private hiddenProjects(): string[] {

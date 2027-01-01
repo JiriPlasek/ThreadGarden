@@ -1101,7 +1101,9 @@ when it is sent a message, or when it runs as an external session, which
 Threadgarden notices only while external-session polling is on (and `claude agents`
 is available). Sending a message to a chat on hold ends the hold too (Ruling
 R36). `chat.archiveOlder` archives a place's idle, seen, unpinned chats older
-than N days (with `dryRun` for the confirmation's count; Ruling R35). Quick
+than N days (with `dryRun` for the confirmation's count, Ruling R35). A
+coordinator and its threads move together only when all their unarchived
+chats qualify and no thread is queued. Quick
 search ranks archived matches after all others and flags them, keeping up to
 3 places for them (at most half the results), and the UI lists them in their
 own group.
@@ -1989,6 +1991,188 @@ Follow-ups sent during a goal wait until it ends, then run in order as
 ordinary team turns. Stop all or a failed goal returns them to the draft.
 
 Runs live in memory and do not restart with the service.
+
+## Coordinator threads
+
+Experimental, and off by default: the setting `chatThreads`, per machine. This
+is the service's part only. The desktop and the phone have no setting, plan card,
+nested list or Threads panel for it yet. Design:
+`docs/superpowers/specs/2026-12-30-coordinator-threads-design.md`.
+
+A Claude or Codex chat (the coordinator) proposes a plan, the owner approves it
+on a card, and the service starts the other chats (its threads), each in a git
+worktree of its own. A thread is an ordinary chat with a link to its
+coordinator, and can't start threads itself. Teams are separate, and a chat that
+Claude and Codex share can't coordinate. The capability is `chat-threads`, with
+no new protocol version: an older client sees threads as ordinary chats.
+
+- **Code** (`packages/service/src/coordinator/`): `coordinator.ts` holds the
+  rules, `store.ts` the tables, `worktrees.ts` the git work, `deliveries.ts`
+  and `report.ts` the reports, `messages.ts` the coordinator's messages to its
+  threads, `thread-changes.ts` the line counts, `archive.ts` the folders of
+  archived threads. `turn-events.ts` puts
+  what the chats tell in order, and `wiring.ts` connects it all to the service.
+  The tools are in `chat/thread-tools.ts`, the methods (`chatThreads.*`) in
+  `server/handlers/chat-threads.ts`.
+- **The tools:** `propose_threads`, `list_threads`, `read_thread`,
+  `message_thread`, `commit_thread` and `stop_thread`, in Claude's in-app tool
+  server and as Codex dynamic tools. A Claude chat has them while the setting is
+  on. Turning it on restarts the live ones that lack them, each once it is at
+  rest. A chat that already has threads keeps the tools when the setting is
+  turned off, and can go on with those threads but not propose new ones. Codex
+  fixes a chat's tools when the chat starts, so every new one but a thread gets
+  them, and each call checks the setting; a Codex chat from before this version
+  can't coordinate. They reach only the caller's own threads.
+- **The approval:** `propose_threads` raises the card inside its own handler, so
+  it asks in every permission mode, bypass too, and nothing else starts a
+  thread. The answer may leave threads out and change agents and the mode, but
+  not titles or tasks, and the mode can't be Plan. A plan has at most 8 threads.
+  The card may stay open for days: `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0`, set for
+  chats with these tools only, keeps Claude Code from moving the call to the
+  background, whatever the user's own `CLAUDE_AUTO_BACKGROUND_TASKS` says.
+  The card presets Auto. A Claude thread that shows in its first turn that it has
+  no Auto is set to Accept edits, unless the owner picked a mode meanwhile, also
+  by approving a plan or a request's offer to change it.
+- **Storage:** `chat_threads` has a row per thread (task, state, branch, starting
+  commit, folder, project, messages left), `chat_thread_reports` the reports not
+  delivered yet, and `chat_thread_holds` the coordinators nothing may be sent to
+  by itself. The line counts live in memory. They are measured at the end of each
+  of a thread's turns that ends by itself (not a stopped or cut-off one) and after
+  `commit_thread`. `chatThreads.list` and
+  `list_threads` have threads at rest that still have a folder measured again, each
+  at most once a minute.
+- **The folder:** `<data dir>/worktrees/<short name>-<random suffix>`, on the branch
+  `threads/<name>`, from the commit the coordinator's folder was on at the
+  approval. In a repository with a branch named `threads`, git allows no such
+  name, so it is `threads-<name>` there. The name is made from the title, with a
+  number when it is taken. A fresh suffix keeps a new thread from inheriting
+  another folder's saved commands or process access when a branch name is reused.
+  The folder name is at most 40 characters. On Windows git is told to allow long paths.
+  Uncommitted changes aren't there. `CLAUDE.local.md`,
+  `.claude/settings.local.json` and what `.worktreeinclude` matches are copied, as
+  far as git ignores them. Only paths shown on the plan that still qualify at
+  approval are copied. The service's own git calls here run without hooks and
+  `core.fsmonitor`, which a thread may have edited.
+
+**States.** `queued` waits for a place: `chatThreadsAtOnce` threads (3, from 1 to
+6) work at a time for each coordinator, in plan order. `working` and `needsYou`
+hold a place. A turn the owner starts in a thread doesn't wait for one, so more
+can work then. A turn that ends well leaves `ready`, or `done` when the thread
+has no changes since its start. `ready` becomes `done` once the owner reviewed
+it, or when a list request or `commit_thread` measures it and finds nothing
+uncommitted and the branch's commits in what the coordinator's own work tree has
+checked out. The measurement at a turn's end doesn't do that. `failed`, `stopped` and
+`interrupted` (the service ended meanwhile) are the other ends. A turn that a
+usage limit refused isn't over while auto-resume will continue it; with an
+unknown reset that counts for 6 minutes, then the thread is `failed`.
+
+**Reports.** The end of a turn the coordinator started stores a report: title,
+agent, outcome, branch, changes and the last message, cut at 4,000 characters.
+It goes out when the coordinator is idle, together with any others that
+gathered, and starts a turn there. A turn the owner started in a thread doesn't:
+the report of the last such turn goes along with the next one, or with the
+owner's next message to the coordinator (not with a `/` command), hidden from the
+chat's view. It is forgotten once that message was read, and waits again when it
+was withdrawn or never read. The reports are quoted and marked as another agent's
+words. When the coordinator's process ends
+before it began on a report, the report is stored again and waits for the owner
+or for a turn that ends well. When the service is stopped then, it is stored
+too, and goes out once the coordinator next comes to rest or another report
+comes. A service that is killed outright in that moment loses it, and a report
+whose turn was cut off after it began isn't sent again.
+The coordinator may send a thread 5 messages until the owner writes in either
+chat.
+
+**Stopping.**
+
+- Stop or End in a coordinator holds it: its threads go on, but no report,
+  message or queued thread goes out until the owner writes to it. A restart that
+  cut threads off, or found some queued, does the same.
+- A stopped turn sends no report, whoever stopped it. After the owner's stop the
+  coordinator can't message the thread until the owner has written in it. Nor can
+  it message a thread the owner archived, until it is brought back.
+- `chatThreads.stopAll` stops the running threads and drops the queued ones.
+- Codex lets a stopped turn's command run on. For a thread the service ends it:
+  on Stop the commands of that turn, on End all that the thread left. On Linux,
+  Codex kills only its sandbox's outer process and the command goes on inside, so
+  the service also kills the processes that have the thread's id in their
+  environment (`sdk/codex-leftovers.ts`). A service that such a command started
+  drops the id at its start, so its own agents are spared. Any other Codex chat's
+  commands stay as they are.
+
+**Codex and commits.** Git's data for a linked worktree lies in the main
+repository, which Codex's sandbox keeps read-only. In Accept edits a Codex thread
+can edit and test, but a commit has to ask the owner. In Auto it can ask to leave
+the sandbox and its reviewer may allow that, so it sometimes commits itself and
+sometimes reports that it couldn't. `commit_thread` covers the rest: the service
+commits what a thread at rest left, on that thread's branch only. The coordinator
+is to see to that, not the owner: the report of a finished thread with uncommitted
+work tells it to, unless the owner started that turn, as the work may be theirs and
+half done. The repository's git folder is never made writable for Codex, as that
+would open its hooks and config too.
+
+**Archiving and what is kept.** A coordinator with running or queued threads is
+refused (`THREADS_RUNNING`), and one with a live process as any chat is (`LIVE`).
+Otherwise its threads are archived with it and their processes ended. The folder
+of an archived thread is removed only when all of this holds:
+
+- The thread's agent process has ended, and none of Threadgarden's live chats or
+  project processes, nor an agent found running outside Threadgarden, is in the
+  folder. Other processes aren't looked for: one that a thread started and
+  that outlived its agent is not seen, and the folder can go while it runs.
+- The folder is on a branch and has no uncommitted or untracked files, and no
+  other repository or worktree inside (`node_modules` isn't searched).
+
+Its git-ignored files go with it. After the folder, the branch is deleted, but
+only when its commits are in the starting commit or in the branch checked out in
+the coordinator's own work tree, which may itself be a linked one. When a check
+fails, what it guards stays. When git fails halfway through the
+removal, the folder counts as removed and what is left of it stays on disk. A
+thread without its folder can be read, not continued. Deleting a thread's chat
+touches neither folder nor branch. Coordinators and threads can't be moved to
+another machine, switched to the other agent or used as a team.
+
+**Lists.** With `nest: true`, `sessions.list` leaves out threads that lie under
+their coordinator and gives them in its row (`threads`). Active, On hold,
+Archived and project lists do this, and so do searches in them. Needs you and
+Running don't: there each thread is a row of its own with `threadOf`. Elsewhere a
+thread is nested while both chats are archived or neither is, and otherwise a row
+of its own with `threadOf`. When the coordinator was deleted or moved away, its
+threads are listed as ordinary chats. A thread's finished turn doesn't notify or
+mark the chat unread, since its coordinator reports it. Once the coordinator was
+deleted it does both.
+
+**What real agents showed.** `test/real/chat-threads.real.test.ts` gives a failing
+test to a Claude and then to a Codex coordinator, each with one Claude and one
+Codex thread. Run on 2026-12-30 with Claude Code 2.1.354, SDK 0.3.314 (Sonnet 5.6)
+and Codex 0.177.4 (gpt-6-luna) on Linux. The first point is that test; the others
+come from single probes on the same day:
+
+- Both runs ended with the fix committed on both branches, two reports, and no
+  request but the plan (37 s and 58 s). In one the Codex thread couldn't commit
+  and the Claude coordinator used `commit_thread` unasked; in the other the
+  Codex thread committed itself. Later a Codex coordinator only told the owner
+  that a thread couldn't commit. Since the report tells it to, it did so unasked
+  in the one run made; the test still asks if it doesn't.
+- Both agents held the plan's call for three minutes and went on normally. For
+  Claude the service sets the limit of a call to 7 days. Claude's Auto mode let the
+  call through to the card.
+- With `CLAUDE_AUTO_BACKGROUND_TASKS=1` in the environment, Claude Code moved
+  the call to the background after 2 minutes, which ended the turn and cancelled
+  the card. With the variable the service sets now, a card answered after 132
+  seconds started its thread.
+- Claude Code expands `@file` in a message, but not in a tool's result. Reports
+  to a Claude coordinator replace the sign, so nothing is expanded there either.
+- With a model without Auto (Haiku 4.5), `init` still says `auto`; a `status`
+  message says `default` less than a second later. The service heeds either and
+  sets Accept edits. There a Claude thread's commit asks the owner.
+- A Codex chat has the thread tools again after its process restarts. Resumed at
+  once after End, it could fail with "already has an active writer"; a resume now
+  waits for the old process to go, for at most 5 seconds, and worked both times.
+- An interrupted Codex turn gave a result at once, each time it was tried. A
+  `sleep` that a thread ran was gone within 0.1 seconds of Stop, and of End.
+- A new Codex thread could be archived right after End, also from its first turn.
+- A task that starts with `/compact` reached a Claude thread as text.
 
 ## Files in a chat
 
