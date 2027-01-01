@@ -791,6 +791,11 @@ service and the UI; the service validates every request.
   start numbers events in a new epoch (`epoch × 2³²`, the epoch persisted and
   advanced at every start), so a seq from a previous service process can never
   match and always gives `GAP`.
+  The chats on screen catch up first, including both sides of a team. Other
+  chats follow one at a time or when shown. The service also answers `GAP` when
+  missed events exceed 1,048,576 characters of serialized data (`SINCE_CHARS`).
+  After a timeout, the UI retries `chat.open` for a visible chat after five
+  seconds and doubles the delay for each further timeout, up to a minute.
 - **Streaming** is coalesced: a chat emits at most one `chat.items` event per
   33 ms, and items are upserted by id (a streamed text item keeps its id while
   it grows; a tool result updates its call).
@@ -3006,9 +3011,12 @@ machine (`wss://`, the certificate checked against the pin before anything is
 sent, the device token in the subprotocol) and pipes the two sockets. Frames
 go through verbatim both ways; the relay never parses, logs or rewrites
 them. Frames the UI sends before the link is up wait for it (10 s, then
-4502). The link is pinged every 15 s, and one whose pong has not come back by
-the next ping is dead (a Wi-Fi drop sends no close): it is ended and the UI
-told 4502. A certificate date error is a clock problem, reported as
+4502). The link is pinged 15 s after the last ping was answered, and one that
+brings nothing at all within 15 s of a ping is dead (a Wi-Fi drop sends no
+close): it is ended and the UI told 4502. Any byte counts, not only the pong,
+which on a slow link waits behind a large reply still coming in. The link is
+looked at every second; a look more than 5 s late means this device slept, so
+the link is pinged at once and has 3 s to answer. A certificate date error is a clock problem, reported as
 unreachable (and logged), not as another machine. Moving a machine
 (`machines.update` with a new address or port; the pin stays) closes its
 relays 4502 so the UI reconnects to the new address; removing it forgets the

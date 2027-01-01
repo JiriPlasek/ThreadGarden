@@ -707,6 +707,85 @@ describe('relay', () => {
     await expect.poll(() => deaf.closed(), { timeout: 2_000 }).toBe(1);
   });
 
+  /** A relay of its own to `machine`, with `timing`; its failures land in `failures`. */
+  const watchedRelay = async (
+    machine: FakeMachine,
+    timing: Partial<Parameters<typeof createRelay>[0]>,
+  ) => {
+    const failures: string[] = [];
+    const r = createRelay({
+      machines: {
+        get: (id) => ({
+          ...machineAt(id)!,
+          port: machine.port,
+          fingerprint: machine.tls.fingerprint256,
+          certPem: machine.tls.certPem,
+        }),
+        token: () => TOKEN,
+      },
+      onLinkFailed: (_id, err) => failures.push((err as Error).message),
+      ...timing,
+    });
+    const srv = await startWsServer({
+      token: 't',
+      router: new Router(),
+      relay: r,
+      onClientCountChange: () => {},
+    });
+    cleanup.push(async () => {
+      r.close();
+      await srv.close();
+    });
+    return { port: srv.port, failures };
+  };
+
+  it('checks its links at once after this device slept: a dead one is closed, a live one stays', async () => {
+    let slept = 0;
+    // Only the sleep can end a link here: the next ping is an hour away.
+    const timing = { pingMs: 3_600_000, clock: () => Date.now() + slept };
+    const deaf = await startFakeMachine(dir, () => {}, { autoPong: false });
+    cleanup.push(() => deaf.close());
+    const dead = await watchedRelay(deaf, timing);
+    const deadUi = await openRelayAt(dead.port, 't', 'm-1');
+    await expect.poll(() => deaf.upgradeRequests().length).toBe(1);
+    const alive = await watchedRelay(fake, timing);
+    const aliveUi = await openRelayAt(alive.port, 't', 'm-1');
+    aliveUi.send('before');
+    expect((await nextFrame(aliveUi)).data).toBe('before');
+    expect(dead.failures).toEqual([]);
+
+    slept = 10 * 60_000;
+    expect(await closeCode(deadUi)).toBe(4502);
+    expect(dead.failures).toEqual(['no answer: the link is dead']);
+    aliveUi.send('after');
+    expect((await nextFrame(aliveUi)).data).toBe('after');
+    expect(alive.failures).toEqual([]);
+  }, 20_000);
+
+  it('keeps a link that still brings data while its pong is late', async () => {
+    let socket: Socket | undefined;
+    // One large frame that arrives slowly: a pong would come only after all of it.
+    const slow = await startFakeMachine(
+      dir,
+      (ws) => {
+        socket = (ws as unknown as { _socket: Socket })._socket;
+        socket.write(Buffer.from([0x82, 126, 0xff, 0xff]));
+      },
+      { autoPong: false },
+    );
+    cleanup.push(() => slow.close());
+    const { port, failures } = await watchedRelay(slow, { pingMs: 300 });
+    const ui = await openRelayAt(port, 't', 'm-1');
+    await expect.poll(() => socket !== undefined).toBe(true);
+    const drip = setInterval(() => socket!.write(Buffer.alloc(100)), 30);
+    await new Promise((r) => setTimeout(r, 1_500));
+    clearInterval(drip);
+    expect(failures).toEqual([]);
+    expect(ui.readyState).toBe(ui.OPEN);
+    // Nothing comes any more: now it is dead.
+    expect(await closeCode(ui)).toBe(4502);
+  });
+
   it('an onLinkOpened that throws leaves the link open and the pinger running', async () => {
     const debug: string[] = [];
     const relayTo = async (machine: FakeMachine) => {

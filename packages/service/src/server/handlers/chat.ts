@@ -95,6 +95,13 @@ export const EARLIER_KEPT_MS = 5 * 60_000;
 const EARLIER_CHATS = 2;
 /** A page of `chat.older` ends early past this many characters (but has an item). */
 export const OLDER_PAGE_CHARS = 8 * 1024 * 1024;
+/**
+ * `chat.since` sends at most this many characters; missing more is a gap. Every
+ * event carries its items whole, so hours of a busy chat come to many times
+ * what `chat.open` sends of it, and a device back from sleep asks for all its
+ * open chats, maybe on a slow link.
+ */
+export const SINCE_CHARS = 1024 * 1024;
 
 /**
  * How long `chat.end` waits for the ended chat to be indexed. The index
@@ -1024,14 +1031,17 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
   });
 
   router.register('chat.since', async (p) => {
-    const events = host.since(p.sessionId, p.seq);
-    if (events === 'gap') {
+    const missed = host.since(p.sessionId, p.seq);
+    let chars = 0;
+    const tooMuch = (e: { data: unknown }): boolean =>
+      (chars += JSON.stringify(e.data).length) > SINCE_CHARS;
+    if (missed === 'gap' || missed.some(tooMuch)) {
       throw new ServiceError(
         'GAP',
         `Events after ${p.seq} are not available; reload the chat with chat.open`,
       );
     }
-    return { events: events.map((e) => e.data), seq: host.seqOf(p.sessionId) };
+    return { events: missed.map((e) => e.data), seq: host.seqOf(p.sessionId) };
   });
 
   /** The folder of a chat this machine knows by any route (null: known, folder unknown); undefined: unknown. */
