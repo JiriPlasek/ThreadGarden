@@ -297,12 +297,14 @@ const isArchived = (id: string): string =>
 /**
  * SQL condition: the thread in `t` is listed under its coordinator and is no
  * row of its own. The coordinator is a chat of this machine, and both are
- * archived or neither is; a thread that has no chat could be seen nowhere else.
+ * archived or neither is. A thread without a chat follows its coordinator
+ * unless put away separately by the owner or the coordinator.
  * Takes the parameter of `isChat` twice.
  */
 const NESTED = `${isChat('t.coordinator_id')} AND ${notAway('t.coordinator_id')}
-  AND (${isArchived('t.session_id')} = ${isArchived('t.coordinator_id')}
-    OR NOT ${isChat('t.session_id')})`;
+  AND CASE WHEN ${isChat('t.session_id')}
+    THEN ${isArchived('t.session_id')} = ${isArchived('t.coordinator_id')}
+    ELSE NOT ${isArchived('t.session_id')} END`;
 
 const skipNested = (
   id: string,

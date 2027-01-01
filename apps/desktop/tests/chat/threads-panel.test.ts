@@ -53,6 +53,60 @@ const start = async () => {
 };
 
 describe('Threads in a desktop chat', () => {
+  it('collapses the task grid while keeping counts, panel access and the choice for this coordinator', async () => {
+    const { app } = await renderChat({ capabilities });
+    const key = 'threadgarden.threads.overviewCollapsed/' + here(SID);
+    const chat = app.chats.get(SID)!;
+    chat.summary = summary(SID, { threads: [ready, queued] });
+    const overview = within(await screen.findByRole('region', { name: 'Thread overview' }));
+    await fireEvent.click(overview.getByRole('button', { name: 'Collapse thread overview' }));
+    expect(overview.queryByRole('list')).toBeNull();
+    expect(overview.getByRole('button', { name: 'Threads panel' })).toBeTruthy();
+    chat.summary = summary(SID, { threads: [{ ...ready, state: 'done' }] });
+    await overview.findByText('1 done');
+    expect(localStorage.getItem(key)).toBe('true');
+    chat.summary = summary(SID);
+    await waitFor(() =>
+      expect(screen.queryByRole('region', { name: 'Thread overview' })).toBeNull(),
+    );
+    chat.summary = summary(SID, { threads: [ready] });
+    const expand = await screen.findByRole('button', { name: 'Expand thread overview' });
+    expect(expand.getAttribute('aria-expanded')).toBe('false');
+    await fireEvent.click(expand);
+    await screen.findByText('First task');
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  it('archives only eligible never-started threads and lets the owner restore one', async () => {
+    const { mouse, server, panel, items } = await start();
+    const stopped = { ...queued, state: 'stopped' as const, canArchive: true, hasChat: false };
+    const previous = { ...stopped, sessionId: 'earlier', title: 'Earlier' };
+    items.splice(
+      1,
+      0,
+      previous,
+      { ...stopped, sessionId: 'last', title: 'Last' },
+      { ...stopped, sessionId: 'old', title: 'Older service', canArchive: undefined },
+    );
+    server.handlers['chat.setBucket'] = (params) => {
+      const { sessionIds, bucket } = params as { sessionIds: string[]; bucket: string };
+      for (const t of items)
+        if (sessionIds.includes(t.sessionId)) t.archived = bucket === 'archived';
+      return { updated: sessionIds.length, skipped: [] };
+    };
+    await mouse.click(panel.getByRole('button', { name: 'Refresh threads' }));
+    await mouse.click(await panel.findByRole('button', { name: 'Archive unstarted (2)' }));
+    await mouse.click(await panel.findByText('Archived before starting · 2'));
+    const archived = within(panel.getByText('Earlier').closest('li')!);
+    await mouse.click(archived.getByRole('button', { name: 'Restore' }));
+    await panel.findByText('Archived before starting · 1');
+    expect(panel.getAllByRole('button', { name: 'Archive' })).toHaveLength(1);
+    expect(server.calls('chat.setBucket').map((c) => c.params)).toEqual([
+      { sessionIds: ['earlier', 'last'], bucket: 'archived', stoppedThreadsOnly: true },
+      { sessionIds: ['earlier'], bucket: 'active', stoppedThreadsOnly: true },
+    ]);
+  });
+
   it('tracks all tasks in the coordinator without opening the panel or any child', async () => {
     const { app, server } = await renderChat({ capabilities });
     expect(screen.queryByRole('region', { name: 'Thread overview' })).toBeNull();

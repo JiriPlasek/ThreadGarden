@@ -2002,7 +2002,9 @@ answer. See the [design](superpowers/specs/2026-12-30-coordinator-threads-design
 A Claude or Codex chat (the coordinator) proposes a plan, the owner approves it
 on a card or gives that live chat permission in advance, and the service starts the other chats (its threads), each in a git
 worktree of its own. A thread is an ordinary chat with a link to its
-coordinator, and can't start threads itself. Teams are separate, and a chat that
+coordinator, and can't start Threadgarden threads itself. It can still use
+native subagents if its provider enables them. The coordinator limit counts
+Threadgarden threads only. Teams are separate, and a chat that
 Claude and Codex share can't coordinate. The capability is `chat-threads`, with
 no new protocol version: an older client sees threads as ordinary chats.
 
@@ -2129,6 +2131,13 @@ awaiting review must first be reviewed or merged. A successful archive uses the
 same bucket and worktree cleanup as an owner archive. `list_threads` marks
 archived threads even if their folder remains.
 
+A thread stopped in the queue can have a plan entry but no chat. The service
+marks eligible entries with `canArchive`. The coordinator can use
+`archive_thread` on its own entries and the owner can use `chat.setBucket`
+with `stoppedThreadsOnly` to archive or restore them. The service rechecks
+each entry so a stale request cannot move a real chat. Restoring a stopped
+entry leaves it stopped. Neither operation needs to stop sibling threads.
+
 A coordinator with running or queued threads is
 refused (`THREADS_RUNNING`), and one with a live process as any chat is (`LIVE`).
 Otherwise its threads are archived with it and their processes ended. The folder
@@ -2173,6 +2182,13 @@ approval. A later error creating a worktree belongs to its thread.
 The visible list requests `nest` for both paging and bucket counts. A thread
 without a chat can appear in the list while queued. The coordinator's overview
 uses the summary to show agents and states without opening their chats.
+The overview remembers its collapsed state per machine and coordinator on
+this device. Nested sidebar rows use the live chat's background task count
+when available and otherwise use `runningTasks` from the nested summary.
+While the coordinator's Timeline is visible, the client requests the turns of
+its nested chats with `chat.timeline` and `turnsOnly`. Each thread has its own
+lane on the same time axis. The client keeps the original chat and block IDs
+for detail reads. Threads without a chat have no turns to draw.
 On desktop, `TabsState` remembers open threads and the selected conversation
 under their coordinator. The tab strip shows them alongside the coordinator's
 files. The selected chat owns the composer, shortcuts and file workspace.

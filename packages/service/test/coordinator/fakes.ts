@@ -78,6 +78,9 @@ export class FakeChats implements Chats {
   status(sessionId: string): ChatStatus | undefined {
     return this.statuses.get(sessionId);
   }
+  existing(sessionIds: string[]): string[] {
+    return sessionIds.filter((id) => this.statuses.has(id) || this.folders.has(id));
+  }
   lastReply(sessionId: string): string {
     return `Reply of ${sessionId}`;
   }

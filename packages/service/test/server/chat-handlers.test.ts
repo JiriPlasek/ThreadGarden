@@ -351,6 +351,12 @@ it('reads an unsettled background agent once while its history-only chat stays t
   ]);
   Object.assign(adapter, { getSubagentMessages });
   await start(adapter, { clock: () => clock });
+  const thread = await ok<{ blocks: TimelineBlock[] }>('chat.timeline', {
+    sessionId: 'unresolved-agent',
+    turnsOnly: true,
+  });
+  expect(thread.blocks.map((b) => b.kind)).toEqual(['turn']);
+  expect(getSubagentMessages).not.toHaveBeenCalled();
   const first = await ok<{ blocks: TimelineBlock[] }>('chat.timeline', {
     sessionId: 'unresolved-agent',
   });

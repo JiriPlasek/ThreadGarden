@@ -122,6 +122,16 @@ describe('chat lists', () => {
       nest: true,
     });
   });
+
+  it('keeps task counts and stopped entry actions on nested rows', () => {
+    const threads = [
+      { ...thread, runningTasks: 2 },
+      { ...thread, sessionId: 'stopped', state: 'stopped', hasChat: false, canArchive: true },
+    ];
+    expect(ChatSummarySchema.parse({ ...summary, threads }).threads).toEqual(threads);
+    const params = { sessionId: 't1', turnsOnly: true };
+    expect(methods['chat.timeline'].params.parse(params)).toEqual(params);
+  });
 });
 
 describe('the thread settings', () => {

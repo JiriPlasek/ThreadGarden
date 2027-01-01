@@ -483,9 +483,14 @@ export class Catalog {
       if (!nested.has(t.sessionId)) continue;
       // The owner may have renamed its chat.
       const title = titleOf(t.sessionId);
-      threadsOf
-        .get(t.coordinatorId)!
-        .push({ ...t, title: title ?? t.title, hasChat: title !== undefined });
+      const runningTasks = live.get(t.sessionId)?.summary.runningTasks;
+      threadsOf.get(t.coordinatorId)!.push({
+        ...t,
+        title: title ?? t.title,
+        hasChat: title !== undefined,
+        ...(title === undefined && t.state === 'stopped' && { canArchive: true }),
+        ...(runningTasks && { runningTasks }),
+      });
     }
     return items.map((s) => {
       const threads = threadsOf.get(s.sessionId);

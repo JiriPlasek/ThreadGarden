@@ -62,6 +62,8 @@ const cwdOf = (id: string): string => processOf(id).options.cwd;
 const moveTo = (ids: string[], bucket: string) =>
   ok<Skipped>('chat.setBucket', { sessionIds: ids, bucket });
 const archive = (...ids: string[]) => moveTo(ids, 'archived');
+const moveStopped = (sessionIds: string[], bucket: string) =>
+  ok<Skipped>('chat.setBucket', { sessionIds, bucket, stoppedThreadsOnly: true });
 const summaryOf = async (id: string): Promise<ChatSummary | undefined> =>
   (await ok<{ items: ChatSummary[] }>('sessions.summaries', { sessionIds: [id] })).items[0];
 const bucketOf = (id: string): string => {
@@ -374,7 +376,7 @@ describe.skipIf(!hasGit)('archiving a finished thread from its coordinator', () 
     expect(branches()).toEqual(['main', 'threads/docs']);
   });
 
-  it('refuses a busy, queued or waiting thread, and explains a stopped one without a chat', async () => {
+  it('refuses a busy, queued or waiting thread, and archives one stopped before its chat existed', async () => {
     await ok('settings.set', { chatThreadsAtOnce: 1 });
     const { c, ids } = await running('Parser', 'Docs');
     for (const id of ids) expect((await putAwayOne(c, id)).isError).toBe(true);
@@ -382,9 +384,35 @@ describe.skipIf(!hasGit)('archiving a finished thread from its coordinator', () 
     await eventually(() => stateOf(c, ids[0]!) === 'needsYou');
     expect((await putAwayOne(c, ids[0]!)).isError).toBe(true);
     await ok('chatThreads.stop', { sessionId: ids[1] });
-    expect((await putAwayOne(c, ids[1]!)).content[0]?.text).toContain('no chat');
-    expect(ids.map(bucketOf)).toEqual(['active', 'active']);
+    const queued = ids[1]!;
+    expect((await callThreadTool(tools(c), 'list_threads', {})).content[0]?.text).toContain(
+      'stopped before starting, can archive',
+    );
+    expect((await putAwayOne(c, queued)).isError).toBeUndefined();
+    expect(ids.map(bucketOf)).toEqual(['active', 'archived']);
     expect(processOf(ids[0]!).closed).toBe(false);
+    await removed(queued);
+    expect(branches()).toEqual(['main', 'threads/parser']);
+    expect(runs(queued)).toBe(false);
+  });
+
+  it('protects files in a stopped queue entry and skips anything still queued', async () => {
+    await ok('settings.set', { chatThreadsAtOnce: 1 });
+    const { c, ids } = await running('Parser', 'Docs', 'Tests');
+    const id = ids[1]!;
+    const { dir: folder } = rowOf(id);
+    await ok('chatThreads.stop', { sessionId: id });
+    put(folder, 'draft.txt', 'Keep this!\n');
+    expect((await putAwayOne(c, id)).content[0]?.text).toContain('uncommitted');
+    expect(bucketOf(id)).toBe('active');
+    expect(await moveStopped([id, ids[2]!], 'archived')).toEqual({
+      updated: 1,
+      skipped: [{ sessionId: ids[2], reason: 'NOT_FOUND' }],
+    });
+    await settled(id);
+    expect(rowOf(id).worktree).toBe('present');
+    expect(existsSync(join(folder, 'draft.txt'))).toBe(true);
+    expect(stateOf(c, ids[2]!)).toBe('queued');
   });
 
   it.each(['reviewed', 'merged'])(
@@ -1050,6 +1078,52 @@ describe.skipIf(!hasGit)('chats with threads: lists', () => {
       expect((await read(c))?.threads?.map((t) => t.sessionId)).toEqual(ids);
       expect((await read(ids[0]!))?.threadOf).toEqual({ coordinatorId: c, title });
     }
+  });
+
+  it('archives and restores a previous run’s stopped queue entry without moving a real chat', async () => {
+    await ok('settings.set', { chatThreadsAtOnce: 1 });
+    const { c, ids } = await running('Parser', 'OlderMusic');
+    const real = ids[0]!;
+    const empty = ids[1]!;
+    keep(c);
+    keep(real, cwdOf(real));
+    await ok('chatThreads.stopAll', { sessionId: c });
+    answer(real, 'Stopped', { is_error: true });
+    await settle();
+    await stop();
+    await start();
+    await eventually(async () => (await summaryOf(real)) !== undefined);
+    const nested = async () => (await summaryOf(c))?.threads;
+    const search = () => rows({ nest: true, query: 'OlderMusic' });
+    expect((await nested())?.[0]?.canArchive).toBeUndefined();
+    expect((await nested())?.[1]).toMatchObject({
+      sessionId: empty,
+      state: 'stopped',
+      hasChat: false,
+      canArchive: true,
+    });
+    expect((await search()).map((r) => r.sessionId)).toEqual([c]);
+    expect(await moveStopped([real, empty], 'archived')).toEqual({
+      updated: 1,
+      skipped: [{ sessionId: real, reason: 'NOT_FOUND' }],
+    });
+    expect(bucketOf(real)).toBe('active');
+    await removed(empty);
+    await stop();
+    await start();
+    await eventually(async () => (await summaryOf(c)) !== undefined);
+    expect((await nested())?.map((t) => t.sessionId)).toEqual([real]);
+    expect(await search()).toEqual([]);
+    expect((await listed(c))[1]).toMatchObject({
+      sessionId: empty,
+      archived: true,
+      canArchive: true,
+      hasChat: false,
+    });
+    expect(await moveStopped([empty], 'active')).toEqual({ updated: 1, skipped: [] });
+    expect((await nested())?.map((t) => t.sessionId)).toEqual(ids);
+    expect((await listed(c))[1]?.archived).toBeUndefined();
+    expect(runs(empty)).toBe(false);
   });
 
   it('tells of the coordinator when a thread is renamed, moved or deleted', async () => {

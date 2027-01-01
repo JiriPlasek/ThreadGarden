@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ChatItem, TimelineBlock } from '@threadgarden/protocol';
+  import type { ChatItem, ChatThread, TimelineBlock } from '@threadgarden/protocol';
   import { tick, untrack } from 'svelte';
   import { RequestError } from '#lib/service/client.js';
   import { fullTime } from '#lib/format/time.js';
@@ -10,6 +10,9 @@
   import { ACTIVITY_COLORS, activitySummary } from './timeline-activity';
   import { setChatActions } from './context';
   import type { TeamTimelineBlock } from '#lib/state/team-timeline.js';
+  import { ThreadTimelines, type DisplayBlock } from '#lib/state/thread-timelines.svelte.js';
+  import type { Api } from '#lib/state/api.js';
+  import ProviderIcon from '../layout/ProviderIcon.svelte';
   import { agentNameOf } from '#lib/runtime.js';
 
   // Historical inspection must not offer live permission decisions or fork actions.
@@ -22,6 +25,9 @@
     load,
     detail,
     onLeave,
+    threads,
+    threadApi,
+    onOpenThread,
   }: {
     sessionId: string;
     /** The chat's seq (plus its team peer's): when it moves, the timeline is read again (debounced). */
@@ -31,8 +37,15 @@
     detail: (blockId: string, offset: number) => Promise<{ items: ChatItem[]; hasMore: boolean }>;
     /** The Timeline of chat `sessionId` is no longer shown: the machine stops its reads. */
     onLeave?: (sessionId: string) => void;
+    threads?: readonly ChatThread[] | undefined;
+    threadApi?: Api;
+    onOpenThread?: (sessionId: string) => void;
   } = $props();
-  let blocks = $state.raw<TeamTimelineBlock[]>([]);
+  let ownBlocks = $state.raw<TeamTimelineBlock[]>([]);
+  let children = $state.raw<ThreadTimelines>();
+  const blocks = $derived<DisplayBlock[]>(
+    children?.blocks.length ? [...ownBlocks, ...children.blocks] : ownBlocks,
+  );
   let loading = $state(true);
   let error = $state<string | null>(null);
   let now = $state(Date.now());
@@ -77,7 +90,7 @@
   );
   const near = (y: number, height = 0): boolean => y + height >= windowTop && y <= windowBottom;
   // The selected and the focused block stay drawn when scrolled away, so focus is not lost.
-  const drawn = (p: { block: TeamTimelineBlock; y: number; height: number }): boolean =>
+  const drawn = (p: { block: DisplayBlock; y: number; height: number }): boolean =>
     p.block.id === selectedId || p.block.id === focusedId || near(p.y, p.height);
   const mainBlocks = $derived(layout.placed.filter((p) => p.lane === -1 && drawn(p)));
   /** One main column per agent of a team (Claude's, then Codex's), else one. */
@@ -88,7 +101,9 @@
    * A team's main columns stay put while scrolling sideways only with room for an
    * agent lane beside them (a phone has none): otherwise they scroll with the lanes.
    */
-  const stickyMain = $derived(layout.columns.length === 1 || viewportWidth >= lanesLeft + 180);
+  const stickyMain = $derived(
+    (layout.columns.length === 1 && !layout.threads.length) || viewportWidth >= lanesLeft + 180,
+  );
   const laneBlocks = $derived(layout.placed.filter((p) => p.lane >= 0 && drawn(p)));
   const ticks = $derived(layout.ticks.filter((t) => near(t.y - 24, 24)));
   const waits = $derived(layout.waits.filter((w) => near(w.y, w.height)));
@@ -119,9 +134,9 @@
   /** " (Codex)" for a block of a team chat. */
   const whose = (b: TeamTimelineBlock): string =>
     b.provider ? ` (${agentNameOf(b.provider)})` : '';
-  const label = (b: TeamTimelineBlock): string =>
-    `${b.kind === 'turn' ? 'Turn' : 'Agent'}${whose(b)}: ${b.title} · ${b.status} · ${durationOf(b)}`;
-  const description = (b: TeamTimelineBlock): string =>
+  const label = (b: DisplayBlock): string =>
+    `${b.thread ? 'Thread ' + b.thread.title : b.kind === 'turn' ? 'Turn' : 'Agent'}${whose(b)}: ${b.title} · ${b.status} · ${durationOf(b)}`;
+  const description = (b: DisplayBlock): string =>
     [
       label(b),
       b.startedAt ? fullTime(b.startedAt) : '',
@@ -182,15 +197,15 @@
   };
   /** The new blocks, keeping each unchanged one (and the list, if none changed) as it was. */
   const merged = (next: TeamTimelineBlock[]): TeamTimelineBlock[] => {
-    const old = new Map(blocks.map((b) => [b.id, b]));
-    let same = next.length === blocks.length;
+    const old = new Map(ownBlocks.map((b) => [b.id, b]));
+    let same = next.length === ownBlocks.length;
     const out = next.map((b, i) => {
       const previous = old.get(b.id);
       const kept = previous && blockKey(previous) === blockKey(b) ? previous : b;
-      if (kept !== blocks[i]) same = false;
+      if (kept !== ownBlocks[i]) same = false;
       return kept;
     });
-    return same ? blocks : out;
+    return same ? ownBlocks : out;
   };
   const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
@@ -203,7 +218,7 @@
       const response = await load();
       if (id !== sessionId || token !== refreshGeneration) return;
       now = Date.now();
-      blocks = merged(
+      ownBlocks = merged(
         response.blocks.filter(
           (b) => b.startedAt !== undefined && (b.endedAt !== undefined || b.status === 'running'),
         ),
@@ -212,15 +227,7 @@
       // Some agents are still being read: come back for them while the Timeline is shown.
       pending = response.pending === true;
       if (pending) comeBack();
-      const shown = selectedId ? blocks.find((b) => b.id === selectedId) : undefined;
-      // Read again when it changed, and every 10 s while it runs: a background agent's
-      // steps do not show in its block.
-      if (
-        shown &&
-        (blockKey(shown) !== detailFor ||
-          (shown.status === 'running' && Date.now() - detailReadAt >= 10_000))
-      )
-        void reloadDetails(shown);
+      if (selected && !selected.thread) checkDetails(selected);
     } catch (err) {
       if (id === sessionId && token === refreshGeneration && pending) comeBack();
       if (id === sessionId && token === refreshGeneration)
@@ -237,7 +244,7 @@
   $effect(() => {
     const id = sessionId;
     untrack(() => {
-      blocks = [];
+      ownBlocks = [];
       selectedId = null;
       details = [];
       loading = true;
@@ -253,6 +260,16 @@
     };
   });
   $effect(() => {
+    const reader = threadApi ? new ThreadTimelines(threadApi, sessionId) : undefined;
+    children = reader;
+    return () => reader?.close();
+  });
+  $effect(() => children?.update(threads ?? []));
+  $effect(() => {
+    const block = selected;
+    if (block?.thread) untrack(() => checkDetails(block));
+  });
+  $effect(() => {
     const r = revision;
     if (r === seenRevision) return;
     seenRevision = r;
@@ -262,14 +279,33 @@
   });
   // Ticks only while something runs: its block grows to "now" and its state is read again.
   $effect(() => {
-    if (!running) return;
+    if (!running && !children?.live) return;
     const id = sessionId;
     const timer = setInterval(() => {
       now = Date.now();
-      void refresh(id);
+      if (ownBlocks.some((b) => b.status === 'running')) void refresh(id);
+      if (children?.live) children.refresh();
     }, 5000);
     return () => clearInterval(timer);
   });
+
+  const readDetail = (block: DisplayBlock, offset: number) =>
+    block.thread && threadApi
+      ? threadApi.request('chat.timelineDetail', {
+          sessionId: block.thread.sessionId,
+          blockId: block.thread.blockId,
+          offset,
+        })
+      : detail(block.id, offset);
+  // Read again when it changed, and every 10 s while it runs: a background agent's
+  // steps do not show in its block.
+  const checkDetails = (block: DisplayBlock): void => {
+    if (
+      blockKey(block) !== detailFor ||
+      (block.status === 'running' && Date.now() - detailReadAt >= 10_000)
+    )
+      void reloadDetails(block);
+  };
 
   /** `items` merged into `list` by id: updated in place, new ones appended. */
   const upsert = (list: readonly ChatItem[], items: readonly ChatItem[]): ChatItem[] => {
@@ -289,7 +325,8 @@
     const token = ++generation;
     selectedId = id;
     const block = blocks.find((b) => b.id === id);
-    detailFor = block ? blockKey(block) : '';
+    if (!block) return;
+    detailFor = blockKey(block);
     detailReadAt = Date.now();
     details = [];
     hasMore = false;
@@ -300,7 +337,7 @@
       closeButton?.focus();
     }
     try {
-      const r = await detail(id, 0);
+      const r = await readDetail(block, 0);
       if (token !== generation) return;
       details = upsert([], r.items);
       hasMore = r.hasMore;
@@ -313,12 +350,12 @@
     }
   };
   /** The page after what is shown; nothing moves unless it arrives. */
-  const loadMore = async (id: string): Promise<void> => {
+  const loadMore = async (block: DisplayBlock): Promise<void> => {
     const token = ++generation;
     detailError = null;
     detailLoading = true;
     try {
-      const r = await detail(id, details.length);
+      const r = await readDetail(block, details.length);
       if (token !== generation) return;
       details = upsert(details, r.items);
       hasMore = r.hasMore;
@@ -329,7 +366,7 @@
     }
   };
   /** The selected block changed: read again as much as is shown. */
-  const reloadDetails = async (block: TeamTimelineBlock): Promise<void> => {
+  const reloadDetails = async (block: DisplayBlock): Promise<void> => {
     const token = ++generation;
     detailFor = blockKey(block);
     detailReadAt = Date.now();
@@ -338,7 +375,7 @@
       let items: ChatItem[] = [];
       let more = false;
       do {
-        const r = await detail(block.id, items.length);
+        const r = await readDetail(block, items.length);
         if (token !== generation) return;
         const before = items.length;
         items = upsert(items, r.items);
@@ -450,7 +487,10 @@
         class="border-l px-2.5 py-1.5 hover:bg-muted"
         aria-label="Refresh"
         title="Refresh timeline"
-        onclick={() => void refresh()}>↻</button
+        onclick={() => {
+          children?.refresh(true);
+          void refresh();
+        }}>↻</button
       >
       <button
         class="border-l px-2.5 py-1.5 hover:bg-muted"
@@ -464,7 +504,18 @@
   {#if error}<p role="alert" class="px-4 py-2 text-sm text-destructive">
       {error} <button class="underline" onclick={() => void refresh()}>Retry</button>
     </p>{/if}
-  {#if loading}<p role="status" class="p-6 text-sm text-muted-foreground">Loading timeline…</p>
+  {#if children?.failed}
+    <p role="alert" class="px-4 py-2 text-sm text-destructive">
+      Some thread activity could not be loaded.
+      <button class="underline" onclick={() => children?.refresh(true)}>Retry</button>
+    </p>
+  {/if}
+  {#if loading || (children?.loading && !blocks.length)}<p
+      role="status"
+      class="p-6 text-sm text-muted-foreground"
+    >
+      Loading timeline…
+    </p>
   {:else if blocks.length === 0 && !error}<p class="p-6 text-sm text-muted-foreground">
       No timeline entries to show.
     </p>
@@ -497,9 +548,27 @@
           >
             {c.provider ? agentNameOf(c.provider) : 'Main chat'}
           </div>{/each}
-        {#each lanes as lane (lane)}<div class="w-45 shrink-0 border-r p-2">
-            Agent lane {lane + 1}
-          </div>{/each}
+        {#each lanes as lane (lane)}
+          {@const first = layout.threads[lane]}
+          {#if first?.thread}
+            {@const thread = first.thread}
+            <button
+              type="button"
+              data-thread-lane={thread.sessionId}
+              class="flex w-45 shrink-0 items-center gap-1.5 border-r p-2 hover:bg-muted"
+              title="Open thread · {thread.title}{whose(first)}"
+              aria-label="Open thread · {thread.title}{whose(first)}"
+              onclick={() => onOpenThread?.(thread.sessionId)}
+            >
+              <ProviderIcon codex={first.provider === 'codex'} decorative />
+              <span class="truncate">{thread.title}</span>
+            </button>
+          {:else}
+            <div class="w-45 shrink-0 border-r p-2">
+              Agent lane {lane - layout.threads.length + 1}
+            </div>
+          {/if}
+        {/each}
       </div>
       <div
         class="relative flex"
@@ -602,6 +671,7 @@
                 p.block,
               )}"
               style:left="{p.lane * 180 + 8}px"
+              data-thread-turn={p.block.thread?.sessionId}
               style:top="{p.y}px"
               style:height="{p.height}px"
               aria-label={label(p.block)}
@@ -625,6 +695,11 @@
                   height={p.height}
                   yOf={layout.yOf}
                 />{/if}
+              {#if p.block.thread}
+                <div class="truncate text-[0.625rem] opacity-70">
+                  {clock(p.block.startedAt!)} · {p.block.status}
+                </div>
+              {/if}
               <div class="truncate font-medium">{p.block.title}</div>
               <div class="truncate opacity-70">
                 <span title={tokenHint}>{tokenText(p.block)}</span>{p.block.tokens !== undefined
@@ -666,6 +741,17 @@
     >
       <div class="flex items-start gap-3 border-b p-4">
         <div class="min-w-0 flex-1">
+          {#if selected.thread}
+            {@const thread = selected.thread}
+            <div class="mb-1 flex items-center gap-2 text-xs">
+              <span class="truncate font-medium" title={thread.title}>{thread.title}</span>
+              <button
+                type="button"
+                class="shrink-0 underline"
+                onclick={() => onOpenThread?.(thread.sessionId)}>Open thread</button
+              >
+            </div>
+          {/if}
           <h3 class="text-sm font-medium">{selected.title}</h3>
           {#if selected.provider}<p class="mt-1 text-xs text-muted-foreground">
               {agentNameOf(selected.provider)}
@@ -697,7 +783,7 @@
         {#if detailError}<p role="alert" class="text-sm text-destructive">{detailError}</p>
           <button
             class="text-xs underline"
-            onclick={() => void (details.length ? loadMore(selected!.id) : inspect(selected!.id))}
+            onclick={() => void (details.length ? loadMore(selected!) : inspect(selected!.id))}
             >Retry</button
           >{/if}
         {#if detailLoading}<p role="status" class="text-xs text-muted-foreground">
@@ -708,7 +794,7 @@
           </p>{/if}
         {#if hasMore && !detailLoading}<button
             class="rounded border px-3 py-2 text-xs"
-            onclick={() => void loadMore(selected!.id)}>Load more messages</button
+            onclick={() => void loadMore(selected!)}>Load more messages</button
           >{/if}
       </div>
     </aside>

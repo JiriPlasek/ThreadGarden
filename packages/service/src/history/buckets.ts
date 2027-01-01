@@ -26,6 +26,8 @@ export type BucketThreads = {
   rows(): Pick<ThreadRow, 'sessionId' | 'coordinatorId'>[];
   /** The thread works or will by itself; for a coordinator, that it is starting threads. */
   isActive(sessionId: string): boolean;
+  /** Only a stopped queue entry without a chat can move without a summary. */
+  stoppedWithoutChat(sessionId: string): boolean;
   /** Ends the processes of threads at rest. */
   end(sessionIds: readonly string[]): void;
 };
@@ -91,8 +93,9 @@ export class Buckets {
     sessionIds: readonly string[],
     bucket: Bucket,
     hold: { until?: number | undefined; note?: string | undefined } = {},
+    stoppedThreadsOnly = false,
   ): SetBucketResult {
-    return this.move(sessionIds, bucket, hold);
+    return this.move(sessionIds, bucket, hold, undefined, stoppedThreadsOnly);
   }
 
   /** A coordinator can end one of its own idle threads as it archives it. */
@@ -105,6 +108,7 @@ export class Buckets {
     bucket: Bucket,
     hold: { until?: number | undefined; note?: string | undefined },
     byCoordinator?: string,
+    stoppedThreadsOnly = false,
   ): SetBucketResult {
     const ids = [...new Set(sessionIds)];
     const threadsOf = bucket === 'archived' ? this.threadsOf() : new Map<string, string[]>();
@@ -113,7 +117,18 @@ export class Buckets {
     const summaries = new Map(this.catalog.summaries([...asked]).map((s) => [s.sessionId, s]));
     const refusal = (id: string): string | undefined => {
       const s = summaries.get(id);
-      if (!s) return 'NOT_FOUND';
+      // Recheck the selection here, even if the client saw an empty thread.
+      // A stale archive must never move a chat that has since started.
+      if (stoppedThreadsOnly && s) return 'NOT_FOUND';
+      if (!s) {
+        if (byCoordinator !== undefined && !threadsOf.get(byCoordinator)?.includes(id))
+          return 'NOT_FOUND';
+        return (stoppedThreadsOnly || byCoordinator !== undefined) &&
+          bucket !== 'onHold' &&
+          this.threads?.stoppedWithoutChat(id)
+          ? undefined
+          : 'NOT_FOUND';
+      }
       if (bucket !== 'archived') return undefined;
       const isActive = this.threads?.isActive(id) === true;
       const own = threadsOf.get(id) ?? [];
@@ -155,7 +170,7 @@ export class Buckets {
       }
     }
     if (moved.length > 0) {
-      if (byCoordinator !== undefined) this.threads?.end(moved);
+      if (byCoordinator !== undefined) this.threads?.end(moved.filter((id) => summaries.has(id)));
       if (along.size > 0) this.threads?.end([...along]);
       this.db.setBucket(
         moved,

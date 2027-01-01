@@ -1,5 +1,5 @@
 import type { ChatSummary, Place } from '@threadgarden/protocol';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Coordinator } from '../../src/coordinator/coordinator.js';
 import { ThreadStore, type ThreadRow } from '../../src/coordinator/store.js';
 import type { Worktrees } from '../../src/coordinator/worktrees.js';
@@ -141,10 +141,11 @@ const nestable = () => {
   db.upsertProject({ projectId: '/app', path: '/app', displayName: 'app' });
   const store = new ThreadStore(db.raw);
   const trees = new FakeTrees();
+  const chats = new FakeChats();
   const coordinator = new Coordinator({
     store,
     trees: trees as unknown as Worktrees,
-    chats: new FakeChats(),
+    chats,
     isArchived: () => false,
     atOnce: () => 3,
     projectOf: () => '/app',
@@ -154,9 +155,10 @@ const nestable = () => {
     },
   });
   let live: LiveChat[] = [];
+  const source = { list: () => live };
   const catalog = new Catalog({
     db,
-    live: { list: () => live },
+    live: source,
     platform: 'linux',
     gitCommonDir: () => null,
     threadProject: (id) => (id === undefined ? undefined : store.get(id)?.projectId),
@@ -218,6 +220,8 @@ const nestable = () => {
     db,
     store,
     trees,
+    chats,
+    source,
     coordinator,
     catalog,
     chat,
@@ -253,6 +257,41 @@ const liveChat = (sessionId: string, over: Partial<LiveChat> = {}): LiveChat => 
 
 describe('nested lists', () => {
   const buckets = ['active', 'onHold', 'archived'] as const;
+  it('reads live chats once for stopped queue entries, even in search and after archiving', () => {
+    const t = nestable();
+    t.chat('c', 1);
+    t.setLive([liveChat('c')]);
+    t.threads('c', ['one', 'two', 'old'], { state: 'stopped', worktree: 'removed' });
+    t.move('old', 'archived');
+    // As in the service, looking up a missing chat's status or folder can
+    // rebuild the entire live overlay. A page must never do that per child.
+    t.chats.status = (id) => t.catalog.summary(id)?.status;
+    t.chats.cwd = (id) => t.catalog.summary(id)?.cwd;
+    t.chats.existing = (ids) => t.catalog.summaries(ids).map((s) => s.sessionId);
+    const reads = vi.spyOn(t.source, 'list');
+    for (const query of [undefined, 'Plan one']) {
+      expect(treeOf(t.list(ACTIVE, query))).toEqual([['c', ['one', 'two']]]);
+      expect(reads).toHaveBeenCalledTimes(1);
+      reads.mockClear();
+    }
+    expect(t.coordinator.list('c').filter((t) => t.canArchive)).toHaveLength(3);
+    expect(reads).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports background work per nested chat, including idle chats, until the tasks end', () => {
+    const t = three();
+    t.setLive([
+      liveChat('c1', { runningTasks: 3 }),
+      liveChat('c1-a', { status: 'idle', runningTasks: 2 }),
+    ]);
+    const parent = () => t.list(ACTIVE).find((s) => s.sessionId === 'c1')!;
+    const listed = parent();
+    expect(listed.runningTasks).toBe(3);
+    expect(listed.threads!.map((thread) => thread.runningTasks)).toEqual([2, undefined]);
+    t.setLive([liveChat('c1-a')]);
+    expect(parent().threads![0]).not.toHaveProperty('runningTasks');
+  });
+
   it.each(['stable', 'status'] as const)('counts nested roots across all %s pages', (order) => {
     const t = three();
     t.move('c1-a', 'archived');

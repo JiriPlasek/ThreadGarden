@@ -89,7 +89,8 @@ the permissions and start them, or send feedback to change the plan.
 Permissions start at **Auto**, even if the coordinator uses **Bypass**.
 You can answer on either device. The first accepted answer settles the plan
 on both. The coordinator chat shows the agents and progress of its threads.
-Tap a running thread there to open its conversation.
+Tap a running thread there to open its conversation. The arrow beside **Threads**
+collapses the grid and leaves the counts visible.
 
 To let one live chat delegate on its own, choose **Chat state (…) → Allow
 automatic threads…**. Choose effort per agent or leave it at the default.
@@ -102,7 +103,10 @@ The grant ends when the chat pauses or ends, or when Threads is disabled.
 In Chats, tap the coordinator's title for the conversation or its arrow for
 the full list of threads. Tap **Answer** to handle a request, **Review** to
 inspect changes by file, or **Stop** to interrupt work or cancel a queued
-task. Back takes you from a thread or its review to the same group, then
+task. A task stopped in the queue has no chat. Tap **Archive** to hide it or
+**Archive unstarted** to hide several at once. **Archived before starting**
+lets you restore an entry to the stopped list without starting it.
+Back takes you from a thread or its review to the same group, then
 to Chats. **Needs you**, **Running**, **Recent chats** and alerts open a
 thread directly, so Back returns to Chats.
 

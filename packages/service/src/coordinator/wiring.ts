@@ -76,6 +76,7 @@ export type ThreadWiringDeps = {
   };
   projectOf(cwd: string): string;
   bucketOf(sessionId: string): Bucket;
+  existing: Chats['existing'];
   buckets: Pick<Buckets, 'archiveThread'>;
   hasOpenFiles(sessionId: string): boolean;
   hasSchedule(sessionId: string): boolean;
@@ -161,8 +162,8 @@ export class ThreadWiring {
       store: this.store,
       trees: this.trees,
       isArchived: ({ sessionId, coordinatorId }) =>
-        deps.bucketOf(this.folderOf(sessionId) === undefined ? coordinatorId : sessionId) ===
-        'archived',
+        deps.bucketOf(sessionId) === 'archived' ||
+        (this.folderOf(sessionId) === undefined && deps.bucketOf(coordinatorId) === 'archived'),
       externalFolders: () => deps.externalFolders(),
       inUse: (dir, external) =>
         [
@@ -424,6 +425,10 @@ export class ThreadWiring {
   /** What `Buckets` asks: a coordinator goes to the archive with its threads. */
   readonly buckets: BucketThreads = {
     rows: () => this.reading('listing threads', () => this.store.all()) ?? [],
+    stoppedWithoutChat: (sessionId) => {
+      const row = this.store.get(sessionId);
+      return !!row && this.coordinator.stoppedWithoutChat(row);
+    },
     isActive: (sessionId) => {
       const { coordinator, store } = this;
       const row = this.reading(`reading thread ${sessionId}`, () => store.get(sessionId));
@@ -598,23 +603,29 @@ export class ThreadWiring {
           'THREADS_RUNNING',
           'This thread still has work or a request pending.',
         );
-      if (this.status(id) !== 'idle')
+      const placeholder = this.coordinator.stoppedWithoutChat(row);
+      if (!placeholder && this.status(id) !== 'idle')
         throw new ServiceError('NOT_FOUND', 'This thread has no chat here to archive.');
       if (this.deps.hasOpenFiles(id))
         throw new ServiceError(
           'NOT_SUPPORTED',
           'The owner has files open in this thread. Leave it active.',
         );
-      return row;
+      return { row, placeholder };
     };
-    const row = check();
+    const { row, placeholder } = check();
     if (this.deps.bucketOf(id) === 'archived') return;
-    if (row.worktree === 'present') await this.trees.requireArchivable(row);
+    if (row.worktree === 'present' && !(placeholder && !existsSync(row.dir)))
+      await this.trees.requireArchivable(row);
     // Nothing waits between the last check and Buckets ending the idle chat.
-    const current = check();
+    const { row: current, placeholder: stillEmpty } = check();
     // The background check can discover the very same merge in the meantime.
     const finished = row.state === 'ready' && current.state === 'done';
-    if ((!finished && current.state !== row.state) || current.worktree !== row.worktree)
+    if (
+      (!finished && current.state !== row.state) ||
+      current.worktree !== row.worktree ||
+      placeholder !== stillEmpty
+    )
       throw new ServiceError('WITHDRAWN', 'The thread changed. Check its state and try again.');
     const { skipped } = this.deps.buckets.archiveThread(coordinatorId, id);
     if (skipped.length)
@@ -822,6 +833,7 @@ export class ThreadWiring {
         if (s?.live) await s.interrupt();
       },
       status: (sessionId) => this.status(sessionId),
+      existing: this.deps.existing,
       lastReply: (sessionId) => {
         const s = host.get(sessionId);
         return s ? lastWords(s.snapshot(100).items) : '';

@@ -44,6 +44,8 @@ export type Chats = {
   interrupt(sessionId: string): Promise<void>;
   /** Undefined: no process and never started. */
   status(sessionId: string): ChatStatus | undefined;
+  /** Which stopped threads have chats. Looks at the live list once for the whole plan. */
+  existing(sessionIds: string[]): string[];
   lastReply(sessionId: string): string;
   /** The chat's recent messages, at most 12,000 characters. */
   recent(sessionId: string): Promise<string>;
@@ -231,7 +233,15 @@ export class Coordinator {
     const threads = this.view(rows);
     if (threads.length) {
       const archived = this.deps.store.archivedOf(coordinatorId);
-      for (const t of threads) if (archived.has(t.sessionId)) t.archived = true;
+      const empty = new Set(rows.filter((r) => this.stoppedAtRest(r)).map((r) => r.sessionId));
+      if (empty.size) for (const id of this.deps.chats.existing([...empty])) empty.delete(id);
+      for (const t of threads) {
+        if (archived.has(t.sessionId)) t.archived = true;
+        if (empty.has(t.sessionId)) {
+          t.hasChat = false;
+          t.canArchive = true;
+        }
+      }
     }
     return threads;
   }
@@ -281,6 +291,21 @@ export class Coordinator {
   /** The thread works, waits for its owner or for a place, or was stopped and still ends its turn. */
   isActive(row: ThreadRow): boolean {
     return row.state === 'queued' || isRunning(row.state) || this.stopping.has(row.sessionId);
+  }
+
+  /** A stopped queue entry has an id and often a worktree, but no chat to move. */
+  stoppedWithoutChat(row: ThreadRow): boolean {
+    return this.stoppedAtRest(row) && this.isGone(row.sessionId);
+  }
+
+  private stoppedAtRest(row: ThreadRow): boolean {
+    return (
+      row.state === 'stopped' &&
+      row.nextMessage === null &&
+      row.turnBy === null &&
+      !this.isActive(row) &&
+      !this.isStarting(row.sessionId)
+    );
   }
 
   /** How many threads start by themselves once a place is free: not those of a held coordinator. */

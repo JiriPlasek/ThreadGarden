@@ -1,13 +1,16 @@
 <script lang="ts">
   import type { Bucket } from '@threadgarden/protocol';
   import { cn } from '#lib/utils.js';
+  import { canMoveStopped } from '#lib/state/chat-threads.svelte.js';
   import * as ContextMenu from '#lib/components/ui/context-menu/index.js';
   import { threadLabels, type NestedThread } from './sections';
   import ProviderIcon from './ProviderIcon.svelte';
+  import RunningBadge from './RunningBadge.svelte';
   import StatusIcon from './StatusIcon.svelte';
 
   let {
     chat,
+    running,
     id,
     index,
     setSize,
@@ -21,6 +24,7 @@
     onMove,
   }: {
     chat: NestedThread;
+    running: number;
     id: string;
     index: number;
     setSize: number;
@@ -37,6 +41,7 @@
   const item = $derived(chat.nested);
   const state = $derived(item.state);
   const disabled = $derived(item.hasChat === false);
+  const stopped = $derived(canMoveStopped(item));
   const dot = $derived(
     state === 'needsYou' || state === 'working' || state === 'failed'
       ? state
@@ -51,14 +56,14 @@
 </script>
 
 <ContextMenu.Root>
-  <ContextMenu.Trigger {disabled}>
+  <ContextMenu.Trigger disabled={disabled && !stopped}>
     {#snippet child({ props })}
       <div
         {...props}
         {id}
         role="option"
         aria-selected={selected}
-        aria-disabled={disabled}
+        aria-disabled={disabled && !stopped}
         aria-setsize={setSize}
         aria-posinset={index + 1}
         aria-describedby={describedBy}
@@ -89,9 +94,13 @@
         />
         <ProviderIcon codex={item.agent === 'codex'} />
         <span class="min-w-0 truncate">{item.title}</span>
+        {#if running > 0}
+          <RunningBadge count={running} class="ml-auto" />
+        {/if}
         <span
           class={cn(
-            'ml-auto shrink-0 text-[0.6875rem]',
+            'shrink-0 text-[0.6875rem]',
+            running === 0 && 'ml-auto',
             state === 'needsYou'
               ? 'text-needs-you-700 dark:text-needs-you-400'
               : dot === 'failed'
@@ -105,17 +114,25 @@
     {/snippet}
   </ContextMenu.Trigger>
   <ContextMenu.Content class="min-w-40">
-    <ContextMenu.Item class="py-1 text-xs" onSelect={() => onOpen()}>Open</ContextMenu.Item>
-    <ContextMenu.Item class="py-1 text-xs" onSelect={onRename}>Rename…</ContextMenu.Item>
-    <ContextMenu.Separator />
-    <ContextMenu.Item class="py-1 text-xs" onSelect={() => onMove('active')}
-      >Make active</ContextMenu.Item
-    >
-    <ContextMenu.Item class="py-1 text-xs" onSelect={() => onMove('onHold')}
-      >Put on hold…</ContextMenu.Item
-    >
-    <ContextMenu.Item class="py-1 text-xs" onSelect={() => onMove('archived')}
-      >Archive</ContextMenu.Item
-    >
+    {#if stopped}
+      <ContextMenu.Item
+        class="py-1 text-xs"
+        onSelect={() => onMove(item.archived ? 'active' : 'archived')}
+        >{item.archived ? 'Restore' : 'Archive'}</ContextMenu.Item
+      >
+    {:else}
+      <ContextMenu.Item class="py-1 text-xs" onSelect={() => onOpen()}>Open</ContextMenu.Item>
+      <ContextMenu.Item class="py-1 text-xs" onSelect={onRename}>Rename…</ContextMenu.Item>
+      <ContextMenu.Separator />
+      <ContextMenu.Item class="py-1 text-xs" onSelect={() => onMove('active')}
+        >Make active</ContextMenu.Item
+      >
+      <ContextMenu.Item class="py-1 text-xs" onSelect={() => onMove('onHold')}
+        >Put on hold…</ContextMenu.Item
+      >
+      <ContextMenu.Item class="py-1 text-xs" onSelect={() => onMove('archived')}
+        >Archive</ContextMenu.Item
+      >
+    {/if}
   </ContextMenu.Content>
 </ContextMenu.Root>

@@ -15,6 +15,7 @@
   import ActionTooltip from '#lib/components/ActionTooltip.svelte';
   import { ariaKeyShortcuts, isChatRenameKey, shortcut } from '#lib/shortcuts.js';
   import { ARCHIVE_OLDER_DAYS } from '#lib/state/buckets.svelte.js';
+  import { canMoveStopped, moveStopped } from '#lib/state/chat-threads.svelte.js';
   import { useApp } from '#lib/state/context.js';
   import {
     askArchiveOlderIn,
@@ -98,6 +99,12 @@
   /** The scope of a machine (This PC's for a project without one). */
   const scopeOf = (machineId: string | undefined): MachineScope =>
     (machineId === undefined ? undefined : scopes.get(machineId)) ?? local;
+
+  const runningOf = (chat: SidebarChat): number => {
+    if (machineAway(machines, chat.machineId)) return 0;
+    const listed = 'nested' in chat ? chat.nested : chat;
+    return scopeOf(chat.machineId).chats.get(chat.sessionId)?.running ?? listed.runningTasks ?? 0;
+  };
 
   /** The selected project's machine; This PC for the cross-machine places. */
   const placeScope = $derived(
@@ -530,17 +537,30 @@
       }
     });
 
+  // Stopped queue entries have no chat summary. Keep them out of normal bulk
+  // moves, rename and open, and send their archive to the owning machine only.
+  const moveOne = (chat: SidebarChat, bucket: Bucket): void => {
+    if (!('nested' in chat) || !canMoveStopped(chat.nested)) return move([chat], bucket, false);
+    if (bucket === 'onHold' || !!chat.nested.archived === (bucket === 'archived')) return;
+    const scope = scopes.get(chat.machineId);
+    if (!scope) return;
+    actionError = null;
+    void moveStopped(scope.api, [chat.nested], bucket).catch((e: unknown) => {
+      actionError = e instanceof Error ? e.message : String(e);
+    });
+  };
+
   /** From the keyboard: the selection, or the chat under the cursor when nothing is selected. */
   const moveFromKeys = (bucket: Bucket): void => {
     if (selectedChats.length > 0) return move(selectedChats, bucket, true);
     const chat = grouped.chats[cursorIndex];
-    if (chat) move([chat], bucket, false);
+    if (chat) moveOne(chat, bucket);
   };
 
   /** From a row's menu: the whole selection when the row is part of it. */
   const moveFromMenu = (chat: SidebarChat, bucket: Bucket): void => {
     if (selection.has(keyOf(chat))) move(selectedChats, bucket, true);
-    else move([chat], bucket, false);
+    else moveOne(chat, bucket);
   };
 
   const BUCKET_KEYS: Readonly<Record<string, Bucket>> = { e: 'archived', h: 'onHold', a: 'active' };
@@ -864,6 +884,7 @@
         {@const child = r.chat}
         <ChatListThread
           chat={child}
+          running={runningOf(child)}
           id={rowId(child)}
           index={r.index}
           setSize={grouped.chats.length}
@@ -892,9 +913,7 @@
           projectName={spansProjects ? projectNameOf(chat) : undefined}
           machineId={showMachine ? chat.machineId : undefined}
           {now}
-          running={machineAway(machines, chat.machineId)
-            ? 0
-            : (scope.chats.get(chat.sessionId)?.running ?? chat.runningTasks ?? 0)}
+          running={runningOf(chat)}
           scheduled={scope.scheduled.forChat(chat.sessionId)}
           showProvider={showProviders}
           onThreads={canExpand(chat) ? () => toggle(chat) : undefined}

@@ -79,7 +79,10 @@ test('a coordinator gets approval before working, then exposes waiting, queued a
       .toEqual(['done', 'stopped', 'stopped']);
     await row.click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Archive' }).click();
-    await page.getByRole('button', { name: 'Archive', exact: true }).click();
+    await page
+      .getByRole('alertdialog')
+      .getByRole('button', { name: 'Archive', exact: true })
+      .click();
     await page.getByRole('button', { name: 'End and archive' }).click();
     await expect(row).toHaveCount(0);
   } finally {
@@ -158,6 +161,127 @@ test('sidebar, overview and panel open threads beside the coordinator’s files'
     await resetTabs();
     await serviceCall('uiState.set', { key: 'files.open', value: false });
     await serviceCall('uiState.set', { key: 'activity.open', value: true });
+  }
+});
+
+test('a nested thread shows its own running count without opening the child', async ({ page }) => {
+  await resetTabs();
+  await openApp(page);
+  const { sessionId, list, cleanup } = await createThreadDemo();
+  try {
+    const coordinator = await chatRow(page, sessionId);
+    await coordinator.click();
+    await page.getByRole('button', { name: 'Start 3 threads' }).click();
+    await expect
+      .poll(async () => (await list()).map((t) => t.state))
+      .toEqual(['ready', 'needsYou', 'queued']);
+    const [docs] = await list();
+    const child = await chatRow(page, docs!.sessionId);
+    const task = { sessionId: docs!.sessionId };
+    try {
+      await serviceCall('chat.send', { ...task, text: 'Start the dev server' });
+      await expect(child.getByText('1 running')).toBeVisible();
+      await expect(coordinator.getByText('1 running')).toHaveCount(0);
+    } finally {
+      await serviceCall('chat.end', task);
+    }
+    await expect(child.getByText('1 running')).toHaveCount(0);
+  } finally {
+    await cleanup();
+    await resetTabs();
+  }
+});
+
+test('a stopped queue entry can be archived and restored with another thread still waiting', async ({
+  page,
+}) => {
+  await resetTabs();
+  await openApp(page);
+  const { sessionId, list, cleanup } = await createThreadDemo();
+  try {
+    await (await chatRow(page, sessionId)).click();
+    await page.getByRole('button', { name: 'Start 3 threads' }).click();
+    await expect
+      .poll(async () => (await list()).map((t) => t.state))
+      .toEqual(['ready', 'needsYou', 'queued']);
+    const [, waiting, queued] = await list();
+    const overview = page.getByRole('region', { name: 'Thread overview' });
+    await overview.getByRole('button', { name: 'Collapse thread overview' }).click();
+    await expect(overview.getByRole('list')).toHaveCount(0);
+    await expect(overview).toContainText('1 queued');
+    await overview.getByRole('button', { name: 'Threads panel' }).click();
+    const panel = page.locator('[data-threads-panel]');
+    const task = panel.locator(`[data-session-id="${queued!.sessionId}"]`);
+    await task.getByRole('button', { name: 'Stop', exact: true }).click();
+    await expect(task.getByRole('button', { name: 'Archive' })).toBeVisible();
+    await panel.getByRole('button', { name: 'Hide threads' }).click();
+    await expect(overview).toContainText('1 stopped');
+    const stopped = await chatRow(page, queued!.sessionId);
+    await stopped.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Archive', exact: true }).click();
+    await expect(stopped).toHaveCount(0);
+    await expect(overview).not.toContainText('stopped');
+    await expect(overview).toContainText('1 needs you');
+    await expect(overview.getByRole('list')).toHaveCount(0);
+    await overview.getByRole('button', { name: 'Expand thread overview' }).click();
+    await expect(overview.getByRole('listitem')).toHaveCount(2);
+    await overview.getByRole('button', { name: 'Threads panel' }).click();
+    await panel.getByText('Archived before starting · 1').click();
+    await task.getByRole('button', { name: 'Restore' }).click();
+    await expect(stopped).toBeVisible();
+    await task.getByRole('button', { name: 'Archive' }).click();
+    await expect(stopped).toHaveCount(0);
+    await expect(panel.getByRole('button', { name: 'Answer' })).toBeVisible();
+    expect(await list()).toMatchObject([
+      { state: 'ready' },
+      { sessionId: waiting!.sessionId, state: 'needsYou' },
+      { state: 'stopped', archived: true },
+    ]);
+  } finally {
+    await cleanup();
+    await resetTabs();
+  }
+});
+
+test('the coordinator timeline shows real thread turns and opens the selected child tab', async ({
+  page,
+}) => {
+  await resetTabs();
+  await openApp(page);
+  const { sessionId, list, cleanup } = await createThreadDemo();
+  try {
+    await (await chatRow(page, sessionId)).click();
+    await page.getByRole('button', { name: 'Start 3 threads' }).click();
+    await expect
+      .poll(async () => (await list()).map((t) => t.state))
+      .toEqual(['ready', 'needsYou', 'queued']);
+    const [docs, waiting, queued] = await list();
+    await page
+      .getByRole('group', { name: 'Chat view', exact: true })
+      .getByRole('button', { name: 'Timeline', exact: true })
+      .click();
+    const timeline = page.getByRole('region', { name: 'Chat timeline' });
+    await expect(timeline.locator(`[data-thread-lane="${docs!.sessionId}"]`)).toContainText(
+      'Review docs',
+    );
+    await expect(timeline.locator(`[data-thread-lane="${waiting!.sessionId}"]`)).toContainText(
+      'Check parser',
+    );
+    await expect(timeline.locator(`[data-thread-lane="${queued!.sessionId}"]`)).toHaveCount(0);
+    await page.screenshot({ path: test.info().outputPath('coordinator-timeline.png') });
+    await timeline.locator(`[data-thread-turn="${docs!.sessionId}"]`).first().click();
+    const details = page.getByRole('complementary', { name: 'Timeline details' });
+    await details.getByRole('button', { name: 'Open thread' }).click();
+    await expect(page.getByRole('tab', { name: /Review docs/ })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await expect(page.getByRole('region', { name: 'Messages', exact: true })).toContainText(
+      'Write the demo release notes.',
+    );
+  } finally {
+    await cleanup();
+    await resetTabs();
   }
 });
 

@@ -1982,6 +1982,7 @@
       </div>
     {:else if children}
       <ThreadOverview
+        coordinatorKey={chatKey(ref)}
         items={children}
         online={!readOnly && entry?.status === 'on'}
         panelOpen={threadsShown}
@@ -2093,6 +2094,9 @@
       {:else if timelineShown}
         <TimelineView
           {sessionId}
+          threads={children}
+          threadApi={scope.api}
+          onOpenThread={openThread}
           revision={chat.seq + (chat.peer?.seq ?? 0)}
           load={() => chats.timeline(sessionId)}
           detail={(blockId, offset) => chats.timelineDetail(sessionId, blockId, offset)}

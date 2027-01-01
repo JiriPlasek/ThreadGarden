@@ -396,7 +396,8 @@ export const methods = {
     }),
   ),
   'chat.timeline': def(
-    sessionIdOnly,
+    // Coordinator views only need each thread's turns, without its own subagent transcripts.
+    sessionIdOnly.extend({ turnsOnly: z.boolean().optional() }),
     z.object({
       blocks: z.array(TimelineBlockSchema),
       /**
@@ -718,6 +719,8 @@ export const methods = {
       bucket: BucketSchema,
       holdUntil: z.number().optional(),
       holdNote: z.string().max(HOLD_NOTE_MAX).optional(),
+      /** Only move stopped queue entries. Never apply this request to a real chat. */
+      stoppedThreadsOnly: z.boolean().optional(),
     }),
     z.object({
       updated: z.number(),
