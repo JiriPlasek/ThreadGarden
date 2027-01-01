@@ -779,8 +779,10 @@ service and the UI; the service validates every request.
 - **Sequencing and resync.** Every `chat.items` / `chat.status` event carries
   a per-chat sequence number, and each chat keeps its last 5,000 events. A
   reconnecting UI asks `chat.since {seq}` for everything after the last seq it
-  saw and buffers live events until the answer is applied, so nothing is
-  missed or duplicated. When the events are no longer available the service
+  applied before disconnecting. Broadcasts during the new socket's `hello`
+  are covered by that replay and cannot advance the cursor past a missed
+  permission request. The UI buffers live events during the replay and merges
+  them by seq. When the events are no longer available the service
   answers `GAP` and the UI reloads the chat with `chat.open`. Each service
   start numbers events in a new epoch (`epoch × 2³²`, the epoch persisted and
   advanced at every start), so a seq from a previous service process can never
@@ -1466,7 +1468,10 @@ layout remembers.
 
 **Chat view.** `chat.open` returns the last N items of the SDK history merged
 with the live session's items (the live version wins for anything both have),
-plus the current seq. The normalized history of a chat is cached (bounded at
+plus the current seq. For a nonempty page, any unanswered requests older than
+the page come separately in `pendingBeforeTail`. They can be answered at once
+without changing the cursor for `chat.older`. A later page or a live answer
+supersedes each request by item id. The normalized history of a chat is cached (bounded at
 about 32 Mi characters across chats) while the chat's indexed size and mtime
 are unchanged, or for the life of the session object while Threadgarden holds the
 chat. Older items page in with `chat.older`. While a turn of a chat

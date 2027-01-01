@@ -11,6 +11,7 @@
   import { useApp } from '#lib/state/context.js';
   import MachineIcon from '#lib/components/machines/MachineIcon.svelte';
   import { chatKey, parseChatKey, type ChatRef } from '#lib/state/refs.js';
+  import { CHAT_TAB } from '#lib/state/workspaces.svelte.js';
   import { phoneNav, type PhoneNavState } from '#lib/state/phone-nav.svelte.js';
   import { chatTitle } from './chat-title';
   import PhoneNav from './PhoneNav.svelte';
@@ -52,7 +53,7 @@
     onOpenChat?: typeof nativeOnOpenChat;
   } = $props();
 
-  const { connection, tabs, places, scopes, interaction, machines } = useApp();
+  const { connection, tabs, places, scopes, interaction, machines, workspaces } = useApp();
 
   /** New chat in the selected project, on its machine (as the desktop's "+"). */
   const newChat = (): void => {
@@ -88,6 +89,7 @@
   let returnTo = $state<string | null>(null);
   const showChat = (ref: ChatRef, coordinator?: ChatRef): void => {
     tabs.openTab(ref);
+    workspaces.of(chatKey(ref)).activate(CHAT_TAB);
     // This explicit open already picked its history path. Keep the tab watcher
     // from immediately replacing it with a direct route.
     seen = tabs.active;
@@ -239,7 +241,11 @@
       <div class="min-h-0 flex-1">
         <ChatList
           bind:this={list}
-          onOpen={() => nav.go('chat')}
+          onOpen={(chat) => {
+            // A file tab can still be in front of the conversation and its request.
+            if (chat.status === 'needsYou') workspaces.of(chatKey(chat)).activate(CHAT_TAB);
+            nav.go('chat');
+          }}
           onThreads={(ref) => {
             returnTo = null;
             nav.go('threads', { machineId: ref.machineId, sessionId: ref.sessionId });

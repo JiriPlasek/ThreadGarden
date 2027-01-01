@@ -923,10 +923,20 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     const shell = host.get(p.sessionId)?.command();
     const n = Math.max(0, Math.floor(p.tail));
     const items = onWire(n === 0 ? [] : v.items.slice(-n));
+    // Other tools can keep producing items while a request waits. Its event
+    // is already covered by v.seq, so a client opening now won't replay it.
+    const start = v.items.length - items.length;
+    const pendingBeforeTail =
+      n > 0 && start > 0 && summary.status === 'needsYou'
+        ? v.items.filter(
+            (i, index) => index < start && i.kind === 'permissionRequest' && i.state === 'pending',
+          )
+        : [];
     return {
       summary,
       header: v.header,
       items,
+      ...(pendingBeforeTail.length ? { pendingBeforeTail } : {}),
       hasMore: v.items.length > items.length || v.earlierThan !== undefined,
       ...historyBytes(p.sessionId),
       seq: v.seq,

@@ -120,6 +120,43 @@ test('a question from Claude can be answered by touch', async ({ page }) => {
   await expect(page.getByText(/Thanks\. Your answer:.*Rewrite/)).toBeVisible();
 });
 
+test('a permission already waiting on the laptop can be answered on a short screen', async ({
+  page,
+}) => {
+  const sessionId = 'session-18';
+  await remoteCall('chat.send', { sessionId, text: 'List the files, perm needed' });
+  await expect
+    .poll(async () => {
+      const { items } = await remoteCall<{ items: { status: string }[] }>('sessions.summaries', {
+        sessionIds: [sessionId],
+      });
+      return items[0]?.status;
+    })
+    .toBe('needsYou');
+  await openPhone(page);
+  await places(page)
+    .getByRole('button', { name: /Needs you/ })
+    .tap();
+  await page.setViewportSize({ width: 640, height: 320 });
+  await row(page, sessionId).tap();
+  const dock = page.locator('[data-docked-request]');
+  await expect(dock).toBeInViewport();
+  const allow = dock.getByRole('button', { name: 'Allow', exact: true });
+  // Only scroll the footer. Playwright's automatic scrolling can also move
+  // overflow-hidden ancestors that a finger swipe on the phone cannot.
+  await allow.evaluate((el) => {
+    const footer = el.closest('[data-docked-request]')!.parentElement!;
+    const button = el.getBoundingClientRect();
+    const box = footer.getBoundingClientRect();
+    footer.scrollTop += button.top - box.top - (box.height - button.height) / 2;
+  });
+  await expect(allow).toBeInViewport({ ratio: 1 });
+  await allow.tap();
+  await expect(
+    page.getByText('There are three entries: README.md, package.json and src.'),
+  ).toBeVisible();
+});
+
 test('Needs you and Running list across machines', async ({ page }) => {
   await openPhone(page);
   // A permission request on Ubuntu waits for the owner.

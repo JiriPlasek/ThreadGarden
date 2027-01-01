@@ -113,9 +113,14 @@ describe('Threads on the phone', () => {
     expect(app.tabs.active).toBeNull();
     rename('Ship');
     await screen.findByText('Threads in Ship');
+    const workspace = app.workspaces.of(M1 + '/child');
     for (let i = 0; i < 2; i++) {
+      const file = workspace.open({ kind: 'file', path: 'README.md' });
+      expect(workspace.active).toBe(file);
       await userEvent.click(await screen.findByRole('button', { name: 'Answer' }));
       expect(app.tabs.active).toBe(M1 + '/child');
+      expect(workspace.active).toBe('chat');
+      expect(workspace.tabs.map((tab) => tab.id)).toContain(file);
       expect(nav.coordinator).toEqual(lead);
       await userEvent.click(await screen.findByRole('button', { name: 'Back to threads' }));
       await screen.findByText('Threads in Ship');

@@ -310,6 +310,10 @@ export class ServiceClient {
       return;
     }
     this.ws = ws;
+    // A machine can broadcast before answering hello, even during a brief
+    // drop that still shows as open. Start replay from the pre-drop seq
+    // before delivering these events, or a status can skip a missed request.
+    const beforeHello: (() => void)[] = [];
     ws.onopen = () => {
       this.send('hello', {
         protocolVersion: PROTOCOL_VERSION,
@@ -340,6 +344,7 @@ export class ServiceClient {
           if (reconnect) {
             for (const cb of this.reconnectListeners) void Promise.resolve(cb()).catch(() => {});
           }
+          for (const deliver of beforeHello.splice(0)) deliver();
         },
         (e: unknown) => {
           // A service that refuses our protocol version answers hello with an error.
@@ -350,7 +355,9 @@ export class ServiceClient {
         },
       );
     };
-    ws.onmessage = (e: MessageEvent) => this.onMessage(String(e.data));
+    ws.onmessage = (e: MessageEvent) => {
+      if (this.ws === ws) this.onMessage(String(e.data), beforeHello);
+    };
     ws.onclose = (e?: { code?: number }) => {
       if (this.ws !== ws) return;
       this.ws = null;
@@ -408,7 +415,7 @@ export class ServiceClient {
     for (const cb of this.downListeners) cb();
   };
 
-  private onMessage = (raw: string): void => {
+  private onMessage = (raw: string, beforeHello: (() => void)[]): void => {
     let msg: {
       id?: number;
       event?: string;
@@ -429,7 +436,19 @@ export class ServiceClient {
       if (msg.error) p.reject(this.requestError(msg.error));
       else p.resolve(msg.result);
     } else if (typeof msg.event === 'string') {
-      for (const cb of this.listeners.get(msg.event) ?? []) cb(msg.data as never);
+      const { event, data } = msg;
+      if (
+        !this.ready &&
+        (event === 'chat.items' || event === 'chat.status' || event === 'chat.tasks')
+      ) {
+        beforeHello.push(() => this.emit(event, data));
+      } else {
+        this.emit(event, data);
+      }
     }
   };
+
+  private emit(event: string, data: unknown): void {
+    for (const cb of this.listeners.get(event) ?? []) cb(data as never);
+  }
 }

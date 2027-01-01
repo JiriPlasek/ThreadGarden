@@ -353,6 +353,8 @@ export const methods = {
       summary: ChatSummarySchema,
       header: ChatHeaderInfoSchema,
       items: z.array(ChatItemSchema),
+      /** Unanswered requests older than the first item, separate to preserve pagination. */
+      pendingBeforeTail: z.array(ChatItemSchema).optional(),
       hasMore: z.boolean(),
       /** The size of the chat's saved history on disk; absent from older services and when not known. */
       historyBytes: z.number().optional(),

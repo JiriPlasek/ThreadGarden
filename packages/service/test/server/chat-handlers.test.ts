@@ -1219,6 +1219,32 @@ describe('chat handlers', () => {
     expect(adapter.lastSession().permissionMode).toBe('bypassPermissions');
   });
 
+  it('keeps pending requests accessible beyond the first page without moving its cursor', async () => {
+    const adapter = new FakeAdapter();
+    await start(adapter);
+    const { sessionId } = await ok<{ sessionId: string }>('chat.create', { cwd: dir, text: 'x' });
+    const fake = adapter.lastSession();
+    const first = fake.requestPermission('Bash', { command: 'ls' }, { requestId: 'first' });
+    const second = fake.requestPermission('Bash', { command: 'pwd' }, { requestId: 'second' });
+    await settle();
+    const open = () => ok<Opened>('chat.open', { sessionId, tail: 1 });
+    const page = await open();
+    expect(page).toMatchObject({
+      summary: { status: 'needsYou' },
+      items: [{ requestId: 'second' }],
+      pendingBeforeTail: [{ requestId: 'first', state: 'pending' }],
+      hasMore: true,
+    });
+    expect(
+      await ok('chat.older', { sessionId, beforeItemId: page.items[0]!.id, limit: 1 }),
+    ).toMatchObject({ items: [{ requestId: 'first' }] });
+    await ok('chat.respond', { sessionId, requestId: 'first', decision: 'allow' });
+    await expect(first).resolves.toMatchObject({ behavior: 'allow' });
+    expect(await open()).not.toHaveProperty('pendingBeforeTail');
+    await ok('chat.respond', { sessionId, requestId: 'second', decision: 'deny' });
+    await expect(second).resolves.toMatchObject({ behavior: 'deny' });
+  });
+
   it('chat.respond never applies a bypassPermissions suggestion as an Always allow rule', async () => {
     const adapter = new FakeAdapter();
     await start(adapter);

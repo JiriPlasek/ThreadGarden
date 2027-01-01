@@ -2126,7 +2126,16 @@
           </div>
         </div>
       {:else}
-        <div class="mx-auto w-full max-w-4xl shrink-0 space-y-1.5 px-4 pt-1 pb-3">
+        <!-- On a short screen the team controls and notices can push a waiting
+             request offscreen. Put it first and let the whole footer scroll. -->
+        <div
+          class={cn(
+            'mx-auto w-full max-w-4xl shrink-0 px-4 pt-1 pb-3',
+            isPhone && docked
+              ? 'grid max-h-[min(100%,60vh)] grid-cols-[minmax(0,1fr)] gap-1.5 overflow-y-auto'
+              : 'space-y-1.5',
+          )}
+        >
           {#if pendingNote}
             <div
               class="border-destructive/40 bg-destructive/5 flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs"
@@ -2367,7 +2376,10 @@
           {/if}
           {#if docked}
             <!-- The waiting request takes the composer's place, as in the terminal. -->
-            <div class="max-h-[60vh] overflow-y-auto" data-docked-request>
+            <div
+              class={isPhone ? 'order-first' : 'max-h-[60vh] overflow-y-auto'}
+              data-docked-request
+            >
               {#if pending.length > 1}
                 <p class="text-muted-foreground mb-1 px-1 text-xs">
                   1 of {pending.length} requests
