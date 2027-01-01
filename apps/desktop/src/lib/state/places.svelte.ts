@@ -1,3 +1,4 @@
+import { threadListParams } from './thread-list';
 import type { Place as WirePlace, Project } from '@threadgarden/protocol';
 import { quietly, type Api } from './api';
 import { ProjectIconsState } from './project-icons.svelte';
@@ -242,7 +243,7 @@ export class PlacesState {
           this.again = false;
           try {
             const [counts, projects] = await Promise.all([
-              api.request('places.counts', {}),
+              api.request('places.counts', threadListParams(api)),
               api.request('projects.list', {}),
             ]);
             this.ownCounts = counts;

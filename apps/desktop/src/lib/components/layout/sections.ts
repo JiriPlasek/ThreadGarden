@@ -1,4 +1,11 @@
-import { sidebarTime, type ChatSummary } from '@threadgarden/protocol';
+import type { MachineChat } from '#lib/state/merged-list.svelte.js';
+import { chatKey, type ChatRef } from '#lib/state/refs.js';
+import {
+  sidebarTime,
+  type ChatSummary,
+  type ChatThread,
+  type ChatThreadState,
+} from '@threadgarden/protocol';
 
 /**
  * Recency sections of the chat list (v1.2 §2), by sidebar recency: the last
@@ -46,7 +53,7 @@ export type HeaderRow = {
   more: boolean;
 };
 
-export type ChatRow<T extends ChatSummary = ChatSummary> = {
+export type ChatRow<T = ChatSummary> = {
   kind: 'chat';
   key: string;
   chat: T;
@@ -55,9 +62,9 @@ export type ChatRow<T extends ChatSummary = ChatSummary> = {
   section: SectionId;
 };
 
-export type ListRow<T extends ChatSummary = ChatSummary> = HeaderRow | ChatRow<T>;
+export type ListRow<T = ChatSummary> = HeaderRow | ChatRow<T>;
 
-export type Grouped<T extends ChatSummary = ChatSummary> = {
+export type Grouped<T = ChatSummary> = {
   /** Headers and chats, as the virtual list shows them. */
   rows: ListRow<T>[];
   /** The chats in display order (what keyboard navigation walks). */
@@ -110,4 +117,83 @@ export const groupChats = <T extends ChatSummary>(
     }
   }
   return { rows, chats, rowOf, indexOf };
+};
+
+/** A nested row has no bucket, live process or folder of its own to act on until
+ * a real summary is fetched. It can be a plan item with no chat at all. */
+export type NestedThread = ChatRef & { nested: ChatThread; parent: string };
+export type SidebarChat = MachineChat | NestedThread;
+
+/** Add the children to their parent's section after paging, sorting and merging.
+ * Headers continue to count only the top-level rows. */
+export const withThreadRows = (
+  grouped: Grouped<MachineChat>,
+  expanded: (chat: MachineChat) => boolean,
+): Grouped<SidebarChat> => {
+  if (!grouped.chats.some(expanded)) return grouped;
+  const rows: ListRow<SidebarChat>[] = [];
+  const chats: SidebarChat[] = [];
+  const indexOf = new Map<string, number>();
+  const rowOf: number[] = [];
+  const add = (chat: SidebarChat, section: SectionId) => {
+    const key = chatKey(chat);
+    indexOf.set(key, chats.length);
+    rowOf.push(rows.length);
+    rows.push({ kind: 'chat', key, chat, index: chats.length, section });
+    chats.push(chat);
+  };
+  for (const r of grouped.rows) {
+    if (r.kind === 'header') {
+      rows.push(r);
+      continue;
+    }
+    const { chat, section } = r;
+    add(chat, section);
+    if (!expanded(chat)) continue;
+    for (const nested of chat.threads ?? []) {
+      add(
+        { machineId: chat.machineId, sessionId: nested.sessionId, nested, parent: r.key },
+        section,
+      );
+    }
+  }
+  return { rows, chats, rowOf, indexOf };
+};
+
+export const threadLabels: Record<ChatThreadState, string> = {
+  needsYou: 'Needs you',
+  working: 'Working',
+  ready: 'Ready for review',
+  queued: 'Queued',
+  done: 'Done',
+  stopped: 'Stopped',
+  failed: 'Failed',
+  interrupted: 'Interrupted',
+};
+
+export const threadTotals = (items: readonly ChatThread[]): string => {
+  const counts = new Map<ChatThreadState, number>();
+  for (const { state } of items) counts.set(state, (counts.get(state) ?? 0) + 1);
+  return (Object.keys(threadLabels) as ChatThreadState[])
+    .flatMap((state) => {
+      const count = counts.get(state);
+      if (!count) return [];
+      const label =
+        state === 'ready'
+          ? 'ready'
+          : state === 'needsYou' && count > 1
+            ? 'need you'
+            : threadLabels[state].toLowerCase();
+      return [`${count} ${label}`];
+    })
+    .join(' · ');
+};
+
+export const coordinatorStatus = (chat: ChatSummary) => {
+  if (chat.status === 'needsYou' || chat.threads?.some((t) => t.state === 'needsYou'))
+    return 'needsYou';
+  if (chat.status === 'working' || chat.threads?.some((t) => t.state === 'working'))
+    return 'working';
+  if (chat.threads?.some((t) => t.state === 'ready')) return 'ready';
+  return 'idle';
 };

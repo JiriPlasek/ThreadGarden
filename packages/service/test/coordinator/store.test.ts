@@ -21,6 +21,7 @@ const row = (sessionId: string, over: Partial<ThreadRow> = {}): ThreadRow => ({
   cwd: `/worktrees/${sessionId}/app`,
   projectId: 'project',
   worktree: 'present',
+  archiveBranch: null,
   messagesLeft: 5,
   ownerStopped: false,
   error: null,
@@ -35,6 +36,7 @@ const changed: Partial<ThreadRow> = {
   permissionMode: 'bypassPermissions',
   state: 'failed',
   worktree: 'removed',
+  archiveBranch: 'kept',
   messagesLeft: 0,
   ownerStopped: true,
   error: 'No folder.',
@@ -206,6 +208,15 @@ describe('ThreadStore', () => {
     expect(s.of('lead')).toEqual([row('b', { position: 1 })]);
     expect(s.reports('lead').map((r) => r.text)).toEqual(['two']);
     expect(s.held('lead')).toBe(true);
+  });
+
+  it('upgrades a threads database without losing its rows', () => {
+    const { raw } = tempDb('tg-threads-');
+    const s = new ThreadStore(raw);
+    s.add([row('a')]);
+    raw.exec('ALTER TABLE chat_threads DROP COLUMN archive_branch');
+    migrate(raw);
+    expect(s.get('a')).toEqual(row('a'));
   });
 
   it('has its tables even when another build used its step number first', () => {

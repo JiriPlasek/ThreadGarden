@@ -87,6 +87,8 @@ describe('chat lists', () => {
   });
 
   it('are asked to nest only by a client that says so', () => {
+    expect(methods['places.counts'].params.parse({})).toEqual({});
+    expect(methods['places.counts'].params.parse({ nest: true })).toEqual({ nest: true });
     const params = { place: { kind: 'active' }, limit: 10 };
     expect(methods['sessions.list'].params.parse(params)).toEqual(params);
     expect(methods['sessions.list'].params.parse({ ...params, nest: true })).toEqual({

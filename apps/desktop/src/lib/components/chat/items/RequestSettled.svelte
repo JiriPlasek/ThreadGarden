@@ -2,7 +2,7 @@
   import CircleCheckIcon from '@lucide/svelte/icons/circle-check';
   import CircleSlashIcon from '@lucide/svelte/icons/circle-slash';
   import type { Decision } from '#lib/state/chats.svelte.js';
-  import { requestWhat, settledLabel, type RequestItem } from './requests';
+  import { isThreadPlan, requestWhat, settledLabel, type RequestItem } from './requests';
 
   /**
    * A permission request, question or plan approval after it was answered (or
@@ -10,7 +10,13 @@
    */
   let { item, decision }: { item: RequestItem; decision?: Decision } = $props();
 
-  const label = $derived(settledLabel(item, decision?.decision));
+  const label = $derived(
+    isThreadPlan(item) && (item.state === 'allowed' || item.state === 'denied')
+      ? item.state === 'allowed'
+        ? 'Plan approved'
+        : 'Plan declined'
+      : settledLabel(item, decision?.decision),
+  );
   const answers = $derived(Object.entries(decision?.answers ?? {}));
 </script>
 

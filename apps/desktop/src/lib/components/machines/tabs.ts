@@ -1,6 +1,6 @@
 /** Which tabs a machine's detail in Settings → Machines has. */
 import { MEMORY_LIMIT_CAPABILITY, POWER_CAPABILITY } from '@threadgarden/protocol';
-import { supportsAutoResume } from '#lib/projects.js';
+import { supportsAutoResume, supportsChatThreads } from '#lib/projects.js';
 import type { MachineEntry } from '#lib/state/machines.svelte.js';
 import type { PowerState } from '#lib/state/power.svelte.js';
 
@@ -33,7 +33,7 @@ export const hasPowerControl = (
  * no This PC). A paired machine: Connection, Power when it has power control
  * (always on the phone, which keeps plug details of its own), Memory when its
  * memory limit can be changed (Linux), Updates, and
- * Chats when it can continue chats after a usage limit.
+ * Chats when it offers auto-resume or coordinator threads.
  */
 export const tabsFor = (
   m: MachineEntry,
@@ -45,6 +45,6 @@ export const tabsFor = (
     ...(o.phone || o.hasPower ? (['power'] as const) : []),
     ...(m.info?.capabilities.includes(MEMORY_LIMIT_CAPABILITY) ? (['memory'] as const) : []),
     'updates',
-    ...(supportsAutoResume(m) ? (['chats'] as const) : []),
+    ...(supportsAutoResume(m) || supportsChatThreads(m) ? (['chats'] as const) : []),
   ];
 };

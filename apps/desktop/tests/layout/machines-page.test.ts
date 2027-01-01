@@ -1,5 +1,6 @@
 import {
   AUTO_RESUME_CAPABILITY,
+  CHAT_THREADS_CAPABILITY,
   POWER_CAPABILITY,
   type MachineInfo,
   type MachineStats,
@@ -12,7 +13,7 @@ import MachineHeading from '../../src/lib/components/layout/MachineHeading.svelt
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
 import { usageDetail } from '../../src/lib/format/machine-usage';
 import type { AppState } from '../../src/lib/state/context';
-import type { FakeServer } from '../service/fake-ws';
+import { RpcFail, type FakeServer } from '../service/fake-ws';
 import { selectMachine, showCategory, showTab } from '../settings/category';
 import { advertise, LOCAL, M1, ordered, pairedMachine, setupTwoMachines } from './harness';
 
@@ -362,6 +363,46 @@ describe('Settings → Machines: the detail follows the selected machine', () =>
     await showCategory(dialog, 'Machines');
     return within(dialog).getByRole('region', { name: 'Machines' });
   };
+
+  it('applies thread settings only to the selected machine and rolls back a failed save', async () => {
+    const caps = ['remote', CHAT_THREADS_CAPABILITY];
+    const env = await setupTwoMachines({
+      m1Capabilities: caps,
+      configureRemote: (s) => {
+        s.handlers['settings.get'] = () => ({ chatThreads: true, chatThreadsAtOnce: 2 });
+        s.handlers['settings.set'] = () => {
+          throw new RpcFail('NOT_SUPPORTED', 'Save failed');
+        };
+      },
+      more: [{ id: M2, name: 'Fedora PC', capabilities: caps }],
+    });
+    const other = env.others[M2]!;
+    other.handlers['settings.get'] = () => ({ chatThreads: false, chatThreadsAtOnce: 4 });
+    other.handlers['settings.set'] = () => ({ chatThreads: true, chatThreadsAtOnce: 4 });
+    const section = await settingsOf(env);
+    const ubuntu = await selectMachine(section, 'Ubuntu PC');
+    await showTab(ubuntu, 'Chats');
+    expect(within(ubuntu).queryByLabelText(/continue chats after/i)).toBeNull();
+    const limit = (await within(ubuntu).findByLabelText(
+      'Working at once per coordinator',
+    )) as HTMLSelectElement;
+    expect(limit.value).toBe('2');
+    await userEvent.selectOptions(limit, '6');
+    expect(await within(ubuntu).findByText('Save failed')).toBeTruthy();
+    expect(limit.value).toBe('2');
+    expect(env.remote.calls('settings.set')[0]?.params).toEqual({ chatThreadsAtOnce: 6 });
+    const fedora = await selectMachine(section, 'Fedora PC');
+    const toggle = (await within(fedora).findByLabelText(
+      'Threads (experimental)',
+    )) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    await userEvent.click(toggle);
+    expect(other.calls('settings.set')[0]?.params).toEqual({ chatThreads: true });
+    expect(env.server.calls('settings.set')).toHaveLength(0);
+    other.refuse = true;
+    other.drop();
+    expect(await within(fedora).findByText(/Connect to Fedora PC to change Threads/)).toBeTruthy();
+  });
 
   it("another machine's Chats tab never shows the first one's setting", async () => {
     const caps = ['remote', AUTO_RESUME_CAPABILITY];

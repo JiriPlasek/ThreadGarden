@@ -171,6 +171,7 @@ export class Coordinator {
           cwd: '',
           projectId,
           worktree: 'removed',
+          archiveBranch: null,
           messagesLeft: THREAD_MESSAGES_MAX,
           ownerStopped: false,
           error: null,
@@ -240,6 +241,7 @@ export class Coordinator {
         base: row.base,
         position: row.position,
         worktree: row.worktree,
+        ...(row.archiveBranch && { branchKept: row.archiveBranch === 'kept' }),
         ...(changes && { changes }),
         ...(row.error !== null && { error: row.error }),
       };

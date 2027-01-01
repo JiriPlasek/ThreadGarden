@@ -56,6 +56,7 @@ The screenshots here come from a test build with made-up data, so the chat text 
 
 - **Pick the agent per chat.** New chat offers Claude or Codex, with the model, effort and permission mode it starts with. Codex needs the Codex CLI installed and signed in (`codex login`, or `/login` in a Codex chat). **Start without a message** opens the chat right away, so you can write the first message there.
 - **Switch mid-conversation.** One button hands a chat from Claude to Codex or back, and the new agent gets caught up on what the other one did.
+- **Split a job into threads (experimental).** In Settings → Agents, turn on **Threads** for this PC, or open **Chats** on a paired machine. In a Git repository with a commit, ask Claude or Codex for a thread plan. Pick the tasks, agent for each and permission mode before starting. Each thread uses its own chat, usage, Git worktree and branch. Open **Threads** in the original chat to answer questions, stop work or review changes. Review leaves merging up to you.
 - **Let them work as a team (experimental).** Turn on **Claude and Codex together** in Settings → Agents, then start a **Claude + Codex** chat. They can both answer, answer only when you `@mention` them, follow a lead, or split a job between them. Give them a shared `/goal` and they take turns until both agree it's done. You can stop either one, or both.
 
 <p align="center">

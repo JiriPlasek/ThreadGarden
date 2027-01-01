@@ -4,7 +4,8 @@
   import PermissionCard from './PermissionCard.svelte';
   import PlanApproval from './PlanApproval.svelte';
   import QuestionForm from './QuestionForm.svelte';
-  import { requestWhat, type RequestItem } from './requests';
+  import ThreadPlanCard from './ThreadPlanCard.svelte';
+  import { isThreadPlan, requestWhat, type RequestItem } from './requests';
 
   /**
    * A permission request, question or plan approval. While one waits in a chat
@@ -29,6 +30,10 @@
     <span class="shrink-0 font-medium">Waiting for your answer below</span>
     <span class="text-muted-foreground min-w-0 truncate">{requestWhat(item)}</span>
   </div>
+{:else if isThreadPlan(item)}
+  {#key actions.requests?.canApproveThreads}
+    <ThreadPlanCard {item} />
+  {/key}
 {:else if item.variant === 'question'}
   <QuestionForm {item} />
 {:else if item.variant === 'plan'}

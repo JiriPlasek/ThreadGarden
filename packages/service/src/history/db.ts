@@ -304,6 +304,18 @@ const NESTED = `${isChat('t.coordinator_id')} AND ${notAway('t.coordinator_id')}
   AND (${isArchived('t.session_id')} = ${isArchived('t.coordinator_id')}
     OR NOT ${isChat('t.session_id')})`;
 
+const skipNested = (
+  id: string,
+  live: readonly string[] | undefined,
+  where: string[],
+  params: (string | number)[],
+): void => {
+  if (!live) return;
+  where.push(`NOT EXISTS (SELECT 1 FROM chat_threads t WHERE t.session_id = ${id} AND ${NESTED})`);
+  const unindexed = JSON.stringify(live);
+  params.push(unindexed, unindexed);
+};
+
 export { SORT_AT_AHEAD_MS };
 
 /**
@@ -617,13 +629,7 @@ export class Db implements LiveRegistry {
     notIn('s.project_id', filter.excludeProjectIds, where, params as string[]);
     notIn('s.session_id', filter.excludeIds, where, params as string[]);
     if (filter.buckets) where.push(bucketIn('b.bucket', filter.buckets));
-    if (filter.withoutNested) {
-      where.push(
-        `NOT EXISTS (SELECT 1 FROM chat_threads t WHERE t.session_id = ${id} AND ${NESTED})`,
-      );
-      const unindexed = JSON.stringify(filter.withoutNested);
-      params.push(unindexed, unindexed);
-    }
+    skipNested(id, filter.withoutNested, where, params);
     if (cursor) {
       const at = cursor.indexOf(':');
       const time = Number(cursor.slice(0, at));
@@ -662,12 +668,16 @@ export class Db implements LiveRegistry {
   }
 
   /** v1.2: indexed sessions per bucket, optionally leaving out some projects (one query). */
-  countBuckets(excludeProjectIds: string[] = []): Record<Bucket, number> {
+  countBuckets(
+    excludeProjectIds: string[] = [],
+    withoutNested?: readonly string[],
+  ): Record<Bucket, number> {
     const where: string[] = [];
     const params: string[] = [];
     where.push(NOT_AWAY);
     notIn('s.session_id', this.inactiveAgents(), where, params);
     notIn('s.project_id', excludeProjectIds, where, params);
+    skipNested('s.session_id', withoutNested, where, params);
     const rows = this.raw
       .prepare(
         `SELECT ${bucketOf('b.bucket')} AS kind, COUNT(*) AS n FROM ${WITH_BUCKET}

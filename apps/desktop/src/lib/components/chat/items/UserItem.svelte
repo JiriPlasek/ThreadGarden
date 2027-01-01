@@ -53,6 +53,9 @@
   );
 </script>
 
+{#if !nested && item.id === actions.coordinatorTaskId}
+  <p class="text-muted-foreground mb-1 text-xs font-medium">Coordinator’s task</p>
+{/if}
 {#if fromThreadgarden && !item.text.startsWith('[Threadgarden] This chat moved') && !item.images?.length && !item.imageCount}
   <details class="text-muted-foreground text-xs">
     <summary class="hover:text-foreground cursor-pointer py-1"

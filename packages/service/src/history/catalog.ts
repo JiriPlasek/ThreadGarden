@@ -477,22 +477,30 @@ export class Catalog {
     }).items;
     const titles = new Map(rows.map((r) => [r.sessionId, titleFor(r)]));
     const titleOf = (id: string) => live.get(id)?.summary.title ?? titles.get(id);
-    const coordinators = new Map(known.map((t) => [t.sessionId, t.coordinatorId]));
+    const threadsById = new Map(known.map((t) => [t.sessionId, t]));
     const threadsOf = new Map<string, ChatThread[]>(known.map((t) => [t.coordinatorId, []]));
     for (const t of known) {
       if (!nested.has(t.sessionId)) continue;
       // The owner may have renamed its chat.
-      threadsOf.get(t.coordinatorId)!.push({ ...t, title: titleOf(t.sessionId) ?? t.title });
+      const title = titleOf(t.sessionId);
+      threadsOf
+        .get(t.coordinatorId)!
+        .push({ ...t, title: title ?? t.title, hasChat: title !== undefined });
     }
     return items.map((s) => {
       const threads = threadsOf.get(s.sessionId);
-      const coordinatorId = coordinators.get(s.sessionId);
+      const chatThread = threadsById.get(s.sessionId);
+      const coordinatorId = chatThread?.coordinatorId;
       const title = coordinatorId === undefined ? undefined : titleOf(coordinatorId);
       return {
         ...s,
         ...(threads && { threads }),
         ...(coordinatorId !== undefined &&
-          title !== undefined && { threadOf: { coordinatorId, title } }),
+          title !== undefined &&
+          chatThread && {
+            threadOf: { coordinatorId, title },
+            chatThread: { ...chatThread, title: s.title, hasChat: true },
+          }),
       };
     });
   }
@@ -667,7 +675,7 @@ export class Catalog {
    * and those back from hold (v1.2); the buckets count what their places
    * list (hidden projects left out); `all` is `active` for older UIs.
    */
-  counts(): {
+  counts(nest = false): {
     needsYou: number;
     running: number;
     all: number;
@@ -679,11 +687,19 @@ export class Catalog {
     const turns = this.db.unreadTurns();
     const overlay = this.overlay(turns);
     let running = 0;
-    const buckets = this.db.countBuckets(hidden);
+    const unindexed = nest && this.threads?.any() ? unindexedIn(overlay) : undefined;
+    const nested = unindexed?.length ? this.db.nestedThreads(unindexed, unindexed) : undefined;
+    const buckets = this.db.countBuckets(hidden, unindexed);
     for (const e of overlay.values()) {
       if (isRunning(e.summary)) running++;
       // Indexed chats are counted by the query, with the same bucket.
-      if (!e.indexed && !hidden.includes(e.summary.projectId)) buckets[e.summary.bucket]++;
+      if (
+        !e.indexed &&
+        !nested?.has(e.summary.sessionId) &&
+        !hidden.includes(e.summary.projectId)
+      ) {
+        buckets[e.summary.bucket]++;
+      }
     }
     const needsYou = this.needsYouList(overlay, turns, 'status').length;
     return { needsYou, running, all: buckets.active, ...buckets };

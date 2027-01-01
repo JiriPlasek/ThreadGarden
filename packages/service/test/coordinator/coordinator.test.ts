@@ -84,6 +84,7 @@ describe('starting a plan', () => {
     expect(store.get('codex-1')).toMatchObject({
       repo: '/repo',
       projectId: 'project of /repo/app',
+      archiveBranch: null,
       messagesLeft: 5,
       turnBy: 'coordinator',
     });

@@ -271,7 +271,8 @@ export const methods = {
   'phoneAccess.set': def(z.object({ enabled: z.boolean() }), PhoneAccessSchema),
   /** v1.2: `active`, `onHold`, `archived` per bucket; `all` (= `active`) stays for older UIs. */
   'places.counts': def(
-    empty,
+    // Match sessions.list when the client displays threads under their coordinator.
+    z.object({ nest: z.boolean().optional() }),
     z.object({
       needsYou: z.number(),
       running: z.number(),

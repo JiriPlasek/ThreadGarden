@@ -1,0 +1,117 @@
+import { expect, test } from '@playwright/test';
+import { chatRow, openApp, resetTabs, serviceCall } from './helpers';
+import { createThreadDemo } from './thread-fixture';
+
+test('a coordinator gets approval before working, then exposes waiting, queued and reviewable threads', async ({
+  page,
+}) => {
+  await resetTabs();
+  await openApp(page);
+  const { sessionId, list, cleanup } = await createThreadDemo();
+  try {
+    const row = await chatRow(page, sessionId);
+    await row.click();
+    const card = page.getByRole('group', { name: 'Thread plan' });
+    await card.getByRole('button', { name: 'Ask for changes' }).click();
+    await card.getByLabel('Changes to the plan').fill('Revisit the order.');
+    await card.getByRole('button', { name: 'Send feedback' }).click();
+    await expect(card).toHaveCount(0);
+    expect(await list()).toEqual([]);
+    await serviceCall('chat.send', { sessionId, text: 'Thread demo' });
+    await page.setViewportSize({ width: 900, height: 600 });
+    const checkbox = card.getByRole('checkbox', { name: /Queued work/ });
+    await checkbox.press('Space');
+    await expect(card.getByRole('button', { name: 'Start 2 threads' })).toBeVisible();
+    await checkbox.press('Space');
+    expect(await card.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    const mode = card.getByLabel('Permissions for all threads');
+    await expect(mode).toHaveValue('auto');
+    await mode.selectOption('default');
+    expect(await list()).toEqual([]);
+    await card.getByRole('button', { name: 'Start 3 threads' }).press('Enter');
+    await expect
+      .poll(async () => (await list()).map((t) => t.state))
+      .toEqual(['ready', 'needsYou', 'queued']);
+    await page.setViewportSize({ width: 1400, height: 900 });
+    const [review, waiting, queued] = await list();
+    const chats = page.getByRole('region', { name: 'Chat list' });
+    const nested = (id: string) => chats.locator(`[role="option"][data-session-id="${id}"]`);
+    await expect(nested(queued!.sessionId)).toHaveAttribute('aria-disabled', 'true');
+    await chats.getByRole('button', { name: /Hide threads in/ }).click();
+    await expect(nested(waiting!.sessionId)).toHaveCount(0);
+    await chats.getByRole('button', { name: /Show threads in/ }).click();
+    await expect(nested(review!.sessionId)).toContainText('Review docs');
+    const box = chats.getByRole('listbox');
+    await box.evaluate((el) => (el.scrollTop = el.clientHeight * 4));
+    await expect(nested(waiting!.sessionId)).toHaveCount(0);
+    await box.evaluate((el) => (el.scrollTop = 0));
+    await expect(nested(waiting!.sessionId)).toBeVisible();
+    const places = page.getByRole('navigation', { name: 'Places' });
+    await places.getByRole('button', { name: /^Needs you/ }).click();
+    await expect(chats.getByRole('heading', { name: 'Needs you' })).toBeVisible();
+    await expect(nested(waiting!.sessionId)).toBeVisible();
+    await expect(nested(queued!.sessionId)).toHaveCount(0);
+    await places.getByRole('button', { name: /^Active/ }).click();
+    await page.getByRole('button', { name: 'Threads panel' }).click();
+    const panel = page.locator('[data-threads-panel]');
+    await panel
+      .getByRole('listitem')
+      .filter({ hasText: 'Review docs' })
+      .getByRole('button', { name: 'Review', exact: true })
+      .click();
+    const diff = page.getByRole('dialog', { name: /Review · Review docs/ });
+    await diff.getByRole('button', { name: /release.txt/ }).click();
+    await expect(diff.locator('pre')).toContainText('+Demo release notes.');
+    await page.keyboard.press('Escape');
+    await panel.getByRole('button', { name: 'Stop all' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Stop all' }).click();
+    await expect
+      .poll(async () => (await list()).map((t) => t.state))
+      .toEqual(['done', 'stopped', 'stopped']);
+    await row.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Archive' }).click();
+    await page.getByRole('button', { name: 'Archive', exact: true }).click();
+    await page.getByRole('button', { name: 'End and archive' }).click();
+    await expect(row).toHaveCount(0);
+  } finally {
+    await cleanup();
+    await resetTabs();
+  }
+});
+
+test('the list and counts stay flat for a service without coordinator support', async ({
+  page,
+}) => {
+  const calls: string[] = [];
+  let hidden = false;
+  await page.routeWebSocket(/127\.0\.0\.1/, (socket) => {
+    const server = socket.connectToServer();
+    socket.onMessage((data) => {
+      if (typeof data === 'string') {
+        const { method, params } = JSON.parse(data);
+        if (method === 'sessions.list' || method === 'places.counts')
+          calls.push(params?.nest === undefined ? method : 'nested');
+      }
+      server.send(data);
+    });
+    server.onMessage((data) => {
+      if (typeof data === 'string') {
+        const reply = JSON.parse(data);
+        const caps = reply.result?.machine?.capabilities as string[] | undefined;
+        if (caps?.includes('chat-threads')) {
+          hidden = true;
+          reply.result.machine.capabilities = caps.filter((c) => c !== 'chat-threads');
+          socket.send(JSON.stringify(reply));
+          return;
+        }
+      }
+      socket.send(data);
+    });
+  });
+  await openApp(page);
+  expect(hidden).toBe(true);
+  await expect
+    .poll(() => calls)
+    .toEqual(expect.arrayContaining(['sessions.list', 'places.counts']));
+  expect(calls).not.toContain('nested');
+});

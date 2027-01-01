@@ -523,6 +523,7 @@ describe('"Archive all older than 30 days"', () => {
     expect(within(dialog).getByText('Archive 12 chats older than 30 days?')).toBeTruthy();
     // Ruling R35: the count leaves pinned chats out, and the dialog says so.
     expect(dialog.textContent).toMatch(/Pinned chats, and chats that are running/);
+    expect(dialog.textContent).toContain('ignored files');
     expect(server.calls('chat.archiveOlder').map((c) => c.params)).toEqual([
       { olderThanDays: 30, dryRun: true },
     ]);

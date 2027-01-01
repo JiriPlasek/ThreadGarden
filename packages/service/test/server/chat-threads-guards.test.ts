@@ -504,6 +504,8 @@ describe.skipIf(!hasGit)('chats with threads: archiving', () => {
     await archive(...ids);
     await removed(...ids);
     expect(branches()).toEqual(['main', 'next', 'threads/parser']);
+    await eventually(() => rowOf(ids[1]!).archiveBranch === 'removed');
+    expect(rowOf(ids[0]!).archiveBranch).toBe('kept');
   });
 
   it('keeps a branch merged only into a commit no branch holds', async () => {

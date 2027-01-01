@@ -3,9 +3,13 @@ import {
   DAY_MS,
   HOUR_MS,
   groupChats,
+  withThreadRows,
+  coordinatorStatus,
+  threadTotals,
   recencySection,
   type ListRow,
 } from '../../src/lib/components/layout/sections';
+import { chatKey } from '../../src/lib/state/refs';
 import { summary } from './harness';
 
 /** A fixed clock: grouping never reads the real time. */
@@ -158,5 +162,49 @@ describe('groupChats', () => {
       'Older (1)',
       'h4',
     ]);
+  });
+});
+
+describe('visible thread rows', () => {
+  it('keeps section order, counts and option indices after expansion', () => {
+    const first = {
+      sessionId: 'a',
+      coordinatorId: 'root',
+      title: 'work',
+      agent: 'claude',
+      state: 'ready',
+      branch: 'side',
+      base: 'abc',
+      position: 0,
+      worktree: 'present',
+    } as const;
+    const root = summary('root', {
+      lastActivity: NOW,
+      threads: [first, { ...first, sessionId: 'b', state: 'needsYou', position: 1 }],
+    });
+    const items = [summary('other', { lastActivity: ago(2 * DAY_MS) }), root].map((chat) => ({
+      ...chat,
+      machineId: 'pc',
+    }));
+    const grouped = groupChats(items, NOW, { keyOf: chatKey, hasMore: true });
+    const visible = withThreadRows(grouped, (chat) => !!chat.threads);
+    expect(visible.rows.map((r) => r.key)).toEqual([
+      'section:hour',
+      'pc/root',
+      'pc/a',
+      'pc/b',
+      'section:week',
+      'pc/other',
+    ]);
+    expect(visible.rows[0]).toMatchObject({ count: 1, more: false });
+    expect(visible.rows[4]).toMatchObject({ count: 1, more: true });
+    expect(visible.rowOf).toEqual([1, 2, 3, 5]);
+    visible.chats.forEach((c, i) => expect(visible.indexOf.get(chatKey(c))).toBe(i));
+    expect(withThreadRows(grouped, () => false)).toBe(grouped);
+    expect(threadTotals(root.threads!)).toBe('1 needs you · 1 ready');
+    expect(coordinatorStatus({ ...root, status: 'working' })).toBe('needsYou');
+    expect(coordinatorStatus({ ...root, status: 'working', threads: [first] })).toBe('working');
+    expect(coordinatorStatus({ ...root, threads: [first] })).toBe('ready');
+    expect(coordinatorStatus({ ...root, threads: [{ ...first, state: 'done' }] })).toBe('idle');
   });
 });

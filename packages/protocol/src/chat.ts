@@ -142,6 +142,8 @@ export const ChatSummarySchema = z.object({
   backFromHold: z.boolean().default(false),
   /** A coordinator's threads, in plan order; absent for other chats. */
   threads: z.array(ChatThreadSchema).optional(),
+  /** A thread's own state and worktree, including the archive outcome when known. */
+  chatThread: ChatThreadSchema.optional(),
   /** A thread's coordinator, with its title; absent for other chats. */
   threadOf: z.object({ coordinatorId: z.string(), title: z.string() }).optional(),
 });

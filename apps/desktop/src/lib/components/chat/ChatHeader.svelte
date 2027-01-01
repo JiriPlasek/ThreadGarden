@@ -160,6 +160,7 @@
   );
   const header = $derived(chat.header);
   const summary = $derived(chat.summary);
+  const removed = $derived(summary?.chatThread?.worktree === 'removed');
   let renaming = $state(false);
   export const openRename = (): void => {
     renaming = true;
@@ -310,7 +311,9 @@
    * 16); a chat that already continued shows its link instead (one agent per folder).
    */
   const canContinue = $derived(
-    !readOnly &&
+    !summary?.threadOf &&
+      !summary?.threads &&
+      !readOnly &&
       !chat.movedTo &&
       chat.continuationLinks.to.length === 0 &&
       supportsContinuation(machines.get(machineId)),
@@ -334,7 +337,7 @@
   let confirmContinue = $state(false);
   let continuation = $state<{ source: string; target: string; agent: string } | null>(null);
   const prepareContinuation = (): void => {
-    if (readOnly || chat.movedTo) return;
+    if (!canContinue) return;
     // Kept until it worked: a retry after a lost answer reaches the same target, never a second one.
     chat.continuationTarget ??= newChatSessionId(codex ? undefined : 'codex:default');
     continuation = { source: sessionId, target: chat.continuationTarget, agent: nextAgent };
@@ -351,7 +354,9 @@
   const runningTasks = $derived(chat.tasks.filter(taskRunning));
   const busy = $derived(status === 'working' || status === 'needsYou');
   const canSwitch = $derived(
-    !readOnly &&
+    !summary?.threadOf &&
+      !summary?.threads &&
+      !readOnly &&
       !chat.movedTo &&
       !external &&
       summary?.cwd &&
@@ -564,7 +569,7 @@
             </p>
           {/if}
         {/if}
-        {#if machines.several && !chat.movedTo && !summary.agentPair && !codex && supportsMove(machines.get(machineId))}
+        {#if machines.several && !chat.movedTo && !summary.agentPair && !summary.threads && !summary.threadOf && !codex && supportsMove(machines.get(machineId))}
           <DropdownMenu.Separator />
           <DropdownMenu.Item
             class="py-1 text-xs"
@@ -647,9 +652,9 @@
               {activityOpen ? 'Hide activity' : 'Show activity'}
             </DropdownMenu.Item>
           {/if}
-          <DropdownMenu.Item class="py-1 text-xs" onSelect={() => void copyResume()}>
-            <TerminalIcon /> Copy resume command
-          </DropdownMenu.Item>
+          {#if !removed}<DropdownMenu.Item class="py-1 text-xs" onSelect={() => void copyResume()}>
+              <TerminalIcon /> Copy resume command
+            </DropdownMenu.Item>{/if}
           {#if external && background}
             <DropdownMenu.Item class="py-1 text-xs" onSelect={() => (confirmStop = true)}>
               <CircleStopIcon /> Stop background session
@@ -953,9 +958,9 @@
             {/if}
           </IconButton>
         {/if}
-        <IconButton label="Copy resume command" onclick={copyResume}>
-          {#if copied}<CheckIcon />{:else}<TerminalIcon />{/if}
-        </IconButton>
+        {#if !removed}<IconButton label="Copy resume command" onclick={copyResume}>
+            {#if copied}<CheckIcon />{:else}<TerminalIcon />{/if}
+          </IconButton>{/if}
         {#if external && background}
           <IconButton label="Stop background session" onclick={() => (confirmStop = true)}>
             <CircleStopIcon />

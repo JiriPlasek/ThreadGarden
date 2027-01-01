@@ -166,7 +166,7 @@
   <div style:height="{offsets[items.length]}px" style:position="relative">
     <div style:transform="translateY({offsets[start]}px)">
       {#each windowed as item, i (key(item))}
-        <div style:height="{heightOf(item)}px">
+        <div class="relative isolate" style:height="{heightOf(item)}px">
           {@render row(item, start + i)}
         </div>
       {/each}

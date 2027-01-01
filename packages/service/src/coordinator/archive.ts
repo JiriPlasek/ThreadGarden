@@ -86,7 +86,7 @@ export class ThreadArchive {
       // Noted before the first file goes: nothing may start in what a service
       // that is killed meanwhile leaves of the folder.
       let began = false;
-      const { worktree } = await trees.remove(row, on ?? row.base, () => {
+      const { worktree, branchKept } = await trees.remove(row, on ?? row.base, () => {
         // The repository's write lane and Git checks can take time. A restored
         // chat or a folder already claimed by a new thread must be left alone.
         const current = store.get(sessionId);
@@ -103,7 +103,12 @@ export class ThreadArchive {
         return true;
       });
       // Only undo our own marker when Git kept the worktree.
-      if (began || worktree === 'removed') store.update(sessionId, { worktree });
+      if (began || worktree === 'removed') {
+        store.update(sessionId, {
+          worktree,
+          archiveBranch: began && worktree === 'removed' ? (branchKept ? 'kept' : 'removed') : null,
+        });
+      }
     }
     changed([row.coordinatorId, sessionId]);
   }

@@ -3,7 +3,8 @@
   import { buildFlags } from '#lib/build-flags.js';
   import { Button } from '#lib/components/ui/button/index.js';
   import { isTauri, pickFile } from '#lib/native.js';
-  import { supportsAutoResume, supportsTodoTools } from '#lib/projects.js';
+  import ThreadFields from '#lib/components/ThreadFields.svelte';
+  import { supportsAutoResume, supportsChatThreads, supportsTodoTools } from '#lib/projects.js';
   import { checkClass, fieldClass, panelHeadingClass } from '#lib/settings/classes.js';
   import type { Form } from '#lib/settings/categories.js';
   import { useApp } from '#lib/state/context.js';
@@ -86,6 +87,10 @@
         they are. Applies to chats started after the change; Codex always has its plan tool.
       </p>
     </div>
+  {/if}
+
+  {#if supportsChatThreads(machines.local)}
+    <ThreadFields value={form} onChange={(patch) => (form = { ...form, ...patch })} />
   {/if}
 
   {#if supportsAutoResume(machines.local)}

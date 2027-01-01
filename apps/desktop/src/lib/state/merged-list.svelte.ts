@@ -5,6 +5,7 @@
  * place's pages on its own (one cursor each), and the pages are merged in the
  * order the service lists a place in.
  */
+import { threadListParams } from './thread-list';
 import {
   STABLE_ORDER,
   compareChats,
@@ -187,7 +188,8 @@ export class MergedList {
     return m ? machineLabel(m) : scope.machineId;
   };
 
-  private params = (limit: number, cursor?: string) => ({
+  private params = (scope: MachineScope, limit: number, cursor?: string) => ({
+    ...threadListParams(scope.api),
     place: wirePlace(this.place),
     limit,
     order: STABLE_ORDER,
@@ -222,7 +224,7 @@ export class MergedList {
             return {
               id,
               live,
-              page: await scope.api.request('sessions.list', this.params(limit)),
+              page: await scope.api.request('sessions.list', this.params(scope, limit)),
             };
           } catch (err) {
             return { id, err };
@@ -275,7 +277,7 @@ export class MergedList {
           try {
             const page = await scope.api.request(
               'sessions.list',
-              this.params(this.pageSize, f.cursor),
+              this.params(scope, this.pageSize, f.cursor),
             );
             return { f, page: this.isOn(scope) === f.live ? page : null };
           } catch {

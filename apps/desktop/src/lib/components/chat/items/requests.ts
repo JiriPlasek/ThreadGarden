@@ -180,6 +180,13 @@ export const planText = (input: unknown): string | null => {
   return typeof plan === 'string' && plan.trim() ? plan : null;
 };
 
+export const isThreadPlan = (
+  item: Pick<RequestItem, 'variant' | 'toolName' | 'requestId'>,
+): boolean =>
+  item.variant === 'tool' &&
+  item.toolName === 'mcp__threadgarden_app__propose_threads' &&
+  item.requestId.startsWith('threads-');
+
 // ── final state ────────────────────────────────────────────────────────────
 
 /** What a settled card says, e.g. "Always allowed" or "Kept planning". */
@@ -214,6 +221,7 @@ export const asToolCall = (item: RequestItem): ToolCallItem => ({
 
 /** One line naming what was asked: "Bash · ls -la", "a question", "plan approval". */
 export const requestWhat = (item: RequestItem): string => {
+  if (isThreadPlan(item)) return 'thread plan';
   if (item.variant === 'question') {
     const first = parseQuestions(item.input)?.[0]?.question;
     return first ?? 'a question';

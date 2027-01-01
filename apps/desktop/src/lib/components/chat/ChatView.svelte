@@ -35,6 +35,7 @@
   import { isThreadgardenNote } from '#lib/move/note.js';
   import {
     supportsClaudeLogin,
+    supportsChatThreads,
     supportsCodexLogin,
     supportsMcp,
     supportsMcpConfig,
@@ -99,6 +100,9 @@
   import { cacheExpiresAt, cacheWarning } from './cache-warning';
   import { codexStatus, goalAction, goalNotice } from './codex-controls';
   import CodexCatalog from './CodexCatalog.svelte';
+  import ThreadsPanel from './ThreadsPanel.svelte';
+  import ThreadReview from './ThreadReview.svelte';
+  import GitBranchIcon from '@lucide/svelte/icons/git-branch';
   import ChatHeader from './ChatHeader.svelte';
   import CodexAccountPanel from '#lib/components/CodexAccountPanel.svelte';
   import * as AccountDialog from '#lib/components/ui/dialog/index.js';
@@ -220,14 +224,24 @@
    * then went away. Its requests can't be answered (a typed answer waits as
    * the next message), and it has no Stop, no fork and no live pickers.
    */
-  const readOnly = $derived(copiedAt !== null || machineAway);
+  const child = $derived(chat?.summary?.chatThread);
+  const parent = $derived(chat?.summary?.threadOf);
+  const children = $derived(chat?.summary?.threads);
+  const inGroup = $derived(!!parent || children !== undefined);
+  const removed = $derived(child?.worktree === 'removed');
+  let reviewing = $state(false);
+  const readOnly = $derived(copiedAt !== null || machineAway || removed);
+  $effect(() => {
+    if (readOnly || !child) reviewing = false;
+  });
   const pair = $derived(chat?.summary?.agentPair);
   const teammate = $derived(chat?.peer ?? undefined);
   const claude = $derived(isCodexChat(sessionId) ? teammate : chat);
   const codex = $derived(isCodexChat(sessionId) ? chat : teammate);
   const team = $derived(claude && codex && teamFor(claude, scope.machineId, codex.sessionId));
   const teamAvailable = $derived(
-    !readOnly &&
+    !inGroup &&
+      !readOnly &&
       !movedTo &&
       !chat?.fromQueue &&
       entry?.info?.capabilities.includes(AGENT_TEAM_CAPABILITY) === true,
@@ -410,6 +424,15 @@
   );
 
   const requests: RequestActions = {
+    get canApproveThreads() {
+      return (
+        !readOnly &&
+        !movedTo &&
+        !chat?.resyncing &&
+        entry?.status === 'on' &&
+        supportsChatThreads(entry)
+      );
+    },
     respond: (p, answers) => chats.respond(requestOwner, p, answers),
     decision: (requestId) => chat?.decisions.get(requestId) ?? teammate?.decisions.get(requestId),
     draft: (requestId, init) => chats.requestDraft(requestOwner, requestId, init),
@@ -1038,7 +1061,8 @@
     const status = chat?.status;
     const was = lastTurnStatus;
     lastTurnStatus = status;
-    if (was === 'working' && status !== 'working') untrack(() => workspace.refreshBlame());
+    if (!removed && was === 'working' && status !== 'working')
+      untrack(() => workspace.refreshBlame());
   });
   /** The chat's own tabs in more than one group (never on the phone). */
   const grouped = $derived(!isPhone && workspace.layout.isSplit);
@@ -1046,7 +1070,7 @@
    * The chat's own tabs are laid out in groups (editor groups spec §1): on the
    * desktop once anything but the chat is open. The phone shows one tab at a time.
    */
-  const laidOut = $derived(!isPhone && (grouped || workspace.tabs.length > 1));
+  const laidOut = $derived(!removed && !isPhone && (grouped || workspace.tabs.length > 1));
   /** Dragging this chat's own tabs between its groups (they never leave the chat). */
   const drag = new TabDrag({
     canSplit: (id, group, edge) => workspace.layout.canSplit(id, group, edge),
@@ -1064,7 +1088,7 @@
    */
   const overlay = $derived(sidePanelOverlay({ phone: isPhone, bodyWidth, floor: chatMin }));
   /** The right side shows one panel at a time (files in a chat, spec "Layout"). */
-  type Side = 'activity' | 'tasks' | 'files' | 'git' | 'processes' | null;
+  type Side = 'activity' | 'tasks' | 'threads' | 'files' | 'git' | 'processes' | null;
   type Panel = Exclude<Side, null>;
   let drawerPanel = $state<Side>(null);
   let drawer = $state<HTMLElement | null>(null);
@@ -1107,7 +1131,7 @@
     if (fallbackPanel === 'activity') workspaces.of(chatKey(ref)).activityLatched = true;
   });
   const remembered = $derived<Side>(workspaces.panelOf(chatKey(ref), fallbackPanel));
-  const sidePanel = $derived<Side>(
+  const requestedPanel = $derived<Side>(
     chat?.loaded !== true
       ? null
       : overlay
@@ -1119,6 +1143,13 @@
   /** The panel's width (its left edge drags; `side-panel.ts`). */
   const panelRoom = $derived({ windowWidth, bodyWidth, chatMin, overlay });
   const panelWidth = $derived(sidePanelWidth(settings.sidePanelWidth, settings.scale, panelRoom));
+  const panelAllowed = (which: Side): boolean => {
+    if (which === 'threads') return children !== undefined && supportsChatThreads(entry);
+    if (which === 'files' || which === 'git' || which === 'processes') return !removed;
+    return true;
+  };
+  const sidePanel = $derived(panelAllowed(requestedPanel) ? requestedPanel : null);
+  const threadsShown = $derived(sidePanel === 'threads');
   const activityShown = $derived(sidePanel === 'activity');
   const tasksShown = $derived(sidePanel === 'tasks');
   const filesShown = $derived(sidePanel === 'files');
@@ -1128,6 +1159,7 @@
   const TOGGLES = {
     activity: 'Activity panel',
     tasks: 'Tasks panel',
+    threads: 'Threads panel',
     files: 'Files panel',
     git: 'Git panel',
     processes: 'Processes panel',
@@ -1135,12 +1167,13 @@
   const CLOSERS = {
     activity: 'Hide activity',
     tasks: 'Hide tasks',
+    threads: 'Hide threads',
     files: 'Hide files',
     git: 'Hide Git',
     processes: 'Hide processes',
   } as const;
   const panelToggle = (which: Panel): HTMLElement | null =>
-    root?.querySelector<HTMLElement>(`header button[aria-label="${TOGGLES[which]}"]`) ?? null;
+    root?.querySelector<HTMLElement>(`button[aria-label="${TOGGLES[which]}"]`) ?? null;
 
   const openDrawer = async (which: Panel): Promise<void> => {
     drawerPanel = which;
@@ -1159,14 +1192,14 @@
 
   /** Shows the panel (in the other's place), or hides it when it is the one shown. */
   const toggleSide = (which: Panel): void => {
-    if (!chats.get(sessionId)) return;
+    if (!chats.get(sessionId) || !panelAllowed(which)) return;
     if (overlay) void (drawerPanel === which ? closeDrawer() : openDrawer(which));
     else if (timelineShown) timelinePanel = timelinePanel === which ? null : which;
     else {
       const next = remembered === which ? null : which;
       // The other chats on screen keep what they show.
       workspaces.setPanel(chatKey(ref), next, { last: defaultPanel, shown: tabs.shown });
-      settings.setLastPanel(next);
+      if (which !== 'threads') settings.setLastPanel(next);
     }
   };
   // The bottom bar's Git asks the chat in front for its panel.
@@ -1213,7 +1246,7 @@
     if (gitSupported || gitShown) toggleSide('git');
   };
   /** The chat's machine runs processes (`processes.*`): else the button is off, saying to update it. */
-  const processesSupported = $derived(supportsProcesses(entry));
+  const processesSupported = $derived(!removed && supportsProcesses(entry));
   /**
    * Known not to run processes: connected (or known from a hello) without the
    * capability. An away machine's capabilities may be unknown (no hello yet):
@@ -1324,7 +1357,7 @@
               : e.shiftKey && (e.code === 'KeyT' || e.key.toLowerCase() === 't')
                 ? 'tasks'
                 : null;
-    if (!which) return;
+    if (!which || !panelAllowed(which)) return;
     if (which === 'git' && !gitSupported && !gitShown) return;
     if (which === 'processes' && processesOff && !processesShown) return;
     // A modal dialog owns the keyboard while it is open.
@@ -1335,12 +1368,12 @@
 
   // ── the chat's own tabs (files in a chat) ───────────────────────────────
 
-  const filesSupported = $derived(supportsFiles(entry));
+  const filesSupported = $derived(!removed && supportsFiles(entry));
   const filesManageable = $derived(supportsFilesManage(entry));
   const activeTab = $derived(
     workspace.tabs.find((t) => t.id === workspace.active) ?? workspace.tabs[0]!,
   );
-  const chatTabShown = $derived(activeTab.kind === 'chat');
+  const chatTabShown = $derived(removed || activeTab.kind === 'chat');
   const cwd = $derived(chat?.summary?.cwd ?? '');
   /** Open in editor: files of chats on This PC, from the desktop app. */
   const openLocal = $derived(
@@ -1861,12 +1894,12 @@
       {tasksLeft}
       onToggleTasks={chat.loaded ? toggleTasks : undefined}
       filesOpen={filesShown}
-      onToggleFiles={chat.loaded ? toggleFiles : undefined}
+      onToggleFiles={chat.loaded && !removed ? toggleFiles : undefined}
       gitOpen={gitShown}
-      onToggleGit={chat.loaded ? toggleGit : undefined}
+      onToggleGit={chat.loaded && !removed ? toggleGit : undefined}
       gitNote={gitSupported ? undefined : gitUnsupportedText(machineName)}
       processesOpen={processesShown}
-      onToggleProcesses={chat.loaded ? toggleProcesses : undefined}
+      onToggleProcesses={chat.loaded && !removed ? toggleProcesses : undefined}
       processesNote={processesOff ? processesUnsupportedText(machineName) : undefined}
       processesButton={processesAny}
       {processesRunning}
@@ -1875,12 +1908,60 @@
       onOpenMcp={mcpOn ? () => (mcpOpen = true) : undefined}
     />
   {/if}
+  {#if inGroup && supportsChatThreads(entry)}
+    <div class="bg-muted/30 flex shrink-0 items-center gap-2 border-b px-3 py-1.5 text-xs">
+      <GitBranchIcon aria-hidden="true" class="size-3.5 shrink-0" />
+      {#if parent}
+        <button
+          type="button"
+          class="hover:underline min-w-0 truncate font-medium"
+          onclick={() =>
+            parent && tabs.openTab({ machineId: ref.machineId, sessionId: parent.coordinatorId })}
+        >
+          In {parent.title}
+        </button>
+        {#if child?.branch}<span
+            class="text-muted-foreground min-w-0 truncate font-mono"
+            title={child.branch}>{child.branch}</span
+          >{/if}
+        {#if child && !readOnly}
+          <button
+            type="button"
+            class="ml-auto shrink-0 rounded border px-2 py-1 hover:bg-muted"
+            onclick={() => (reviewing = true)}>Review</button
+          >
+          {#if reviewing}<ThreadReview
+              item={child}
+              api={scope.api}
+              onClose={() => (reviewing = false)}
+            />{/if}
+        {/if}
+      {:else if children}
+        {@const waiting = children.filter((t) => t.state === 'needsYou').length}
+        <button
+          type="button"
+          aria-label="Threads panel"
+          aria-pressed={threadsShown}
+          class="flex shrink-0 gap-2 rounded border bg-background px-2 py-1 font-medium hover:bg-muted aria-pressed:bg-accent"
+          onclick={() => toggleSide('threads')}
+        >
+          Threads {children.length || ''}
+          {#if waiting}<span class="text-needs-you-700 dark:text-needs-you-300"
+              >{waiting} need{waiting === 1 ? 's' : ''} you</span
+            >{/if}
+        </button>
+      {/if}
+      <span class="text-muted-foreground ml-auto hidden sm:block"
+        >Moving, switching agents and teams are unavailable with threads.</span
+      >
+    </div>
+  {/if}
   {#if forkError}
     <div class="bg-destructive/10 text-destructive shrink-0 px-4 py-1 text-xs" role="alert">
       {forkError}
     </div>
   {/if}
-  {#if isPhone && workspace.tabs.length > 1}
+  {#if isPhone && !removed && workspace.tabs.length > 1}
     <!-- The phone: one row of every tab, one tab at a time (no groups). -->
     <ChatTabRow {workspace} panelId={tabPanelId} />
   {/if}
@@ -1990,6 +2071,7 @@
             concise={conciseShown}
             bind:this={list}
             items={chat.conversationItems}
+            coordinatorTask={!!parent}
             providers={chat.providers}
             {agentName}
             teamQueue={!!team?.status.queued?.length}
@@ -2018,7 +2100,13 @@
         {/key}
       {/if}
 
-      {#if movedTo}
+      {#if removed}
+        <p role="status" class="text-muted-foreground p-4 text-sm">
+          This thread’s worktree was removed. You can still read the chat.{child?.branchKept
+            ? ' The branch was kept at archive.'
+            : ''}
+        </p>
+      {:else if movedTo}
         <div class="mx-auto w-full max-w-4xl shrink-0 px-4 pt-1 pb-3">
           <div
             class="bg-muted/60 flex items-center gap-2 rounded-md border px-3 py-2 text-xs"
@@ -2435,7 +2523,7 @@
       </div>
     </div>
     {#if chat && sidePanel}
-      {#if overlay && !(isPhone && (filesShown || gitShown || processesShown || tasksShown))}
+      {#if overlay && !(isPhone && (filesShown || gitShown || processesShown || tasksShown || threadsShown))}
         <!-- Clicking beside the drawer closes it; Esc and its close button do too. -->
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div
@@ -2506,6 +2594,19 @@
           bind:element={drawer}
           onOpenRun={openTab}
           onClose={toggleProcesses}
+        />
+      {:else if threadsShown}
+        <ThreadsPanel
+          coordinatorId={sessionId}
+          overlay={overlay && !isPhone}
+          sheet={isPhone}
+          bind:element={drawer}
+          onOpen={(id) => {
+            if (overlay) void closeDrawer();
+            chats.setView(id, 'conversation');
+            tabs.openTab({ machineId: ref.machineId, sessionId: id });
+          }}
+          onClose={() => toggleSide('threads')}
         />
       {:else if tasksShown}
         <TasksPanel

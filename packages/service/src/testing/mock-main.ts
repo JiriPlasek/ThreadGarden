@@ -186,6 +186,8 @@ import {
 } from '@threadgarden/protocol';
 import { z } from 'zod';
 import pkg from '../../package.json' with { type: 'json' };
+import { callThreadTool } from '../chat/thread-tools.js';
+import { hasReportHeader } from '../coordinator/report.js';
 import { TOPIC_SYSTEM_PROMPT, TOPICS } from '../chat/topics.js';
 import { readDiscovery } from '../discovery.js';
 import { findProjectIcon } from '../history/project-icons.js';
@@ -984,6 +986,39 @@ class ScriptedSession extends FakeSession {
           ? 'Codex completed its team turn.'
           : 'Claude completed its team turn.',
       );
+    // Real approval, scheduling and worktrees. A report can itself mention "ask".
+    else if (lower === 'thread demo' && this.options.threadgarden) {
+      const result = await callThreadTool(
+        this.options.threadgarden,
+        'propose_threads',
+        {
+          threads: [
+            { title: 'Review docs', task: 'Write the demo release notes.', agent: 'claude' },
+            { title: 'Check parser', task: 'Ask how to revise the parser.', agent: 'codex' },
+            {
+              title: 'Queued work for the parser and the remaining integration test cases',
+              task: 'Review the parser tests.',
+              agent: 'claude',
+            },
+          ],
+        },
+        this.abort.signal,
+      );
+      await this.say(result.isError ? result.content[0]!.text : 'Thread plan accepted.');
+    } else if (hasReportHeader(text)) await this.say('Thread reports received.');
+    else if (
+      this.options.threadgarden?.isThread &&
+      text.startsWith('Write the demo release notes.')
+    ) {
+      await writeFile(join(this.options.cwd, 'release.txt'), 'Demo release notes.\n', {
+        flag: 'wx',
+      });
+      await this.say('Drafted the release notes.');
+    } else if (
+      this.options.threadgarden?.isThread &&
+      text.startsWith('Ask how to revise the parser.')
+    )
+      await this.questionTurn();
     // Before "ask", which "tasks" contains.
     else if (lower.includes('tasks')) await this.tasksTurn();
     else if (lower.includes('perm')) await this.permissionTurn();
@@ -2125,6 +2160,7 @@ const addMockMethods = (
   resetLimit: () => void,
   login: MockClaudeLogin,
   adapter: ScriptedAdapter,
+  root: string,
   sample?: { path: string; sessionIds: string[] },
 ): void => {
   const dispatch = svc.router.dispatch.bind(svc.router);
@@ -2210,6 +2246,12 @@ const addMockMethods = (
       case MOCK_RESET_UPDATE:
         updater.reset();
         return { id: req.id, result: {} };
+      case 'mock.threadProject': {
+        // A fresh Git repo for each run, removed with the mock (also on the remote).
+        const path = join(root, 'thread-demo-' + randomUUID());
+        await writeSampleProject(path);
+        return { id: req.id, result: { path } };
+      }
       case MOCK_SAMPLE_PROJECT:
         if (!sample) return invalid(req.id, 'This mock has no sample project');
         return { id: req.id, result: sample };
@@ -2534,6 +2576,7 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
       () => svc.usage?.observeEvent('mock', adapter.resetLimit()),
       adapter.login,
       adapter,
+      root,
       sampleProject ? { path: sampleProject, sessionIds: sampleEditors } : undefined,
     );
     const ownDispatch = phone ? answerLikeThePhone(svc) : undefined;

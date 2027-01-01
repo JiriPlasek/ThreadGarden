@@ -23,6 +23,7 @@ export type ThreadRow = {
   cwd: string;
   projectId: string;
   worktree: 'present' | 'removed';
+  archiveBranch: 'kept' | 'removed' | null;
   messagesLeft: number;
   ownerStopped: boolean;
   error: string | null;
@@ -51,6 +52,7 @@ const COLUMNS: Record<keyof ThreadRow, string> = {
   cwd: 'cwd',
   projectId: 'project_id',
   worktree: 'worktree',
+  archiveBranch: 'archive_branch',
   messagesLeft: 'messages_left',
   ownerStopped: 'owner_stopped',
   error: 'error',

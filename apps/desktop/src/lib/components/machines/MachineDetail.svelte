@@ -1,5 +1,6 @@
 <script lang="ts">
   import AutoResumeSetting from '#lib/components/AutoResumeSetting.svelte';
+  import ThreadSettings from '#lib/components/ThreadSettings.svelte';
   import MachineUpdate from '#lib/components/MachineUpdate.svelte';
   import MemoryLimitSetting from '#lib/components/MemoryLimitSetting.svelte';
   import PhoneAccess from '#lib/components/PhoneAccess.svelte';
@@ -131,6 +132,7 @@
     <MachineUpdate machine={m} />
   {:else if t === 'chats'}
     <AutoResumeSetting machine={m} />
+    <ThreadSettings machine={m} />
   {:else}
     <!-- The desktop listens for the phone: the phone itself has nothing to offer here. -->
     <PhoneAccess {onStartAtSignIn} {startOnLogin} />
