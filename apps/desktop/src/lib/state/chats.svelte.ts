@@ -335,10 +335,17 @@ export class ChatState {
    */
   queuedMessages = $state.raw<QueuedMessage[]>([]);
 
-  /** Permission requests the user still has to answer. */
-  pendingRequests = $derived(
-    this.items.filter((i) => i.kind === 'permissionRequest' && i.state === 'pending'),
-  );
+  /** Requests outside the initial page. An older page or a live answer supersedes them by id. */
+  pendingBeforeTail = $state.raw<ChatItem[]>([]);
+  pendingRequests = $derived.by(() => {
+    const items = this.pendingBeforeTail.length
+      ? upsertItems(
+          this.pendingBeforeTail,
+          this.items.filter((i) => i.kind === 'permissionRequest'),
+        )
+      : this.items;
+    return items.filter((i) => i.kind === 'permissionRequest' && i.state === 'pending');
+  });
 
   /** Events that arrived while `chat.open` was in flight. */
   buffered: ChatEvent[] = [];
@@ -580,6 +587,7 @@ export class ChatsState {
       // The machine connected while the copy was read: the machine's own chat wins.
       again = chat.copiedAt !== null && api.status === 'open';
       chat.items = r.items;
+      chat.pendingBeforeTail = r.pendingBeforeTail ?? [];
       chat.checklistBase = r.checklist ?? null;
       this.dropEnded(sessionId, r.items);
       chat.summary = r.summary;
