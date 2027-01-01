@@ -2,7 +2,13 @@
 import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import type { ChatSummary, ChatThreadDiff, EventMsg, Project } from '@threadgarden/protocol';
+import type {
+  ChatSummary,
+  ChatThreadDiff,
+  EventMsg,
+  ProcessList,
+  Project,
+} from '@threadgarden/protocol';
 import { describe, expect, it } from 'vitest';
 import { callThreadTool } from '../../src/chat/thread-tools.js';
 import { ThreadStore } from '../../src/coordinator/store.js';
@@ -264,7 +270,7 @@ describe.skipIf(!hasGit)('chats with threads: refusals', () => {
       const answered = call(method, params);
       await eventually(() => asked);
       const plan = { threads: items('Parser'), permissionMode: 'auto' as const };
-      const planned = processOf(c).options.threadgarden!.threads!.start(plan);
+      const planned = processOf(c).options.threadgarden!.threads!.start(plan, []);
       go();
       expect((await answered).error).toEqual({ code: 'NOT_SUPPORTED', message: NOT_YET });
       expect(processOf(c).closed).toBe(false);
@@ -547,15 +553,39 @@ describe.skipIf(!hasGit)('chats with threads: archiving', () => {
     await eventually(() => !existsSync(folder));
   });
 
-  it('never takes the folder of a new thread for the one an old row names', async () => {
-    const { id, cwd } = await putAway();
-    // As a row that could not be written when its folder went.
-    withDb((db) => new ThreadStore(db.raw).update(id, { worktree: 'present' }));
+  it('does not pass process access or commands to a new thread with the same title', async () => {
+    const { ids } = await finished('Parser');
+    const id = ids[0]!;
+    const cwd = cwdOf(id);
+    const list = (sessionId: string) => ok<ProcessList>('processes.list', { sessionId });
+    await ok('processes.setAgentAccess', { sessionId: id, enabled: true });
+    await ok('processes.saveCommand', { sessionId: id, name: 'serve', command: 'make serve' });
+    expect((await list(id)).agentAccess).toBe(true);
+    expect((await list(id)).entries.some((e) => e.name === 'serve')).toBe(true);
+    await end(id);
+    await archive(id);
+    await removed(id);
+
     const c = await coordinatorChat();
     const [t] = await propose(c, items('Parser'));
     await eventually(() => runs(t!.sessionId));
-    expect(cwdOf(t!.sessionId)).toBe(cwd);
-    expect(rowOf(id).worktree).toBe('removed');
+    const next = await list(t!.sessionId);
+    expect(next.agentAccess).toBe(false);
+    expect(next.entries.some((e) => e.name === 'serve')).toBe(false);
+    expect(cwdOf(t!.sessionId)).not.toBe(cwd);
+    expect(rowOf(t!.sessionId).branch).toBe('threads/parser');
+  });
+
+  it('refuses the old chat id even when its removed folder exists again', async () => {
+    const { id, cwd } = await putAway();
+    mkdirSync(cwd);
+    // A cached editor or an older client can still send the first chat's id.
+    const write = { path: 'note.txt', content: 'new', version: null };
+    const refused = { code: 'NOT_SUPPORTED', message: REMOVED };
+    expect((await call('files.write', { sessionId: id, ...write })).error).toEqual(refused);
+    expect((await call('git.status', { sessionId: id })).error).toEqual(refused);
+    expect((await call('processes.list', { sessionId: id })).error).toEqual(refused);
+    expect(existsSync(join(cwd, write.path))).toBe(false);
   });
 });
 

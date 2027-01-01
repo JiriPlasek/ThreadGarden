@@ -129,7 +129,7 @@ export type TgThreads = {
   refusal(tool?: ThreadTool): string | undefined;
   /** What the owner is asked. */
   propose(items: ThreadPlanItem[]): Promise<ThreadProposal>;
-  start(plan: ThreadPlan): Promise<ChatThread[]>;
+  start(plan: ThreadPlan, approvedCopies: readonly string[]): Promise<ChatThread[]>;
   /** This chat's own threads only. */
   list(): ChatThread[];
   read(id: string): Promise<string>;
@@ -243,13 +243,14 @@ const propose = async (
   guard: ThreadGuard,
   items: ThreadPlanItem[],
 ): Promise<Result> => {
-  const answer = await guard.approve(await threads.propose(items));
+  const proposal = await threads.propose(items);
+  const answer = await guard.approve(proposal);
   // Before the answer: a cancelled request has none of the owner's.
   if (guard.signal.aborted) return refused(CANCELLED);
   if ('refused' in answer) return refused(answer.refused);
   const why = threads.refusal();
   if (why !== undefined) return refused(`Nothing was started. ${why}`);
-  const started = await threads.start(answer.plan);
+  const started = await threads.start(answer.plan, proposal.copies);
   return ok(startedText(started, items.length - answer.plan.threads.length));
 };
 

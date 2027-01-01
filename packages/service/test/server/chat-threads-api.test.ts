@@ -1,7 +1,7 @@
 /** Coordinator threads on the real service wiring, with a fake adapter and real git. */
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join, sep } from 'node:path';
-import type { ScheduledSend } from '@threadgarden/protocol';
+import type { ChatItem, ScheduledSend } from '@threadgarden/protocol';
 import { LIMIT_RESET_MARGIN_MS } from '@threadgarden/protocol';
 import { describe, expect, it } from 'vitest';
 import { callThreadTool, THREADS_OFF } from '../../src/chat/thread-tools.js';
@@ -18,7 +18,7 @@ import {
   started,
 } from '../chat/live-helpers.js';
 import { eventually } from '../e2e/ws-client.js';
-import { hasGit, put, sh } from '../vcs/helpers.js';
+import { commitFiles, hasGit, put, sh } from '../vcs/helpers.js';
 
 import {
   CODEX,
@@ -96,6 +96,43 @@ describe.skipIf(!hasGit)('coordinator threads (service)', () => {
       tail: 1,
     }).then((r) => JSON.stringify(r));
     expect(list).toContain('Docs');
+  });
+
+  it('uses the commit at approval but copies only files shown on that plan and still included', async () => {
+    await ok('settings.set', { chatThreadsAtOnce: 1 });
+    commitFiles(repo, { '.gitignore': '*.env\n', '.worktreeinclude': '*.env\n' });
+    put(repo, 'keep.env', 'keep');
+    put(repo, 'omit.env', 'omit');
+    const c = await coordinatorChat();
+    const threads = items('Parser', 'Docs');
+    const done = callThreadTool(tools(c), 'propose_threads', { threads });
+    const request = await eventually(async () => {
+      const { items } = await ok<{ items: ChatItem[] }>('chat.open', { sessionId: c, tail: 50 });
+      return items.find((i) => i.kind === 'permissionRequest' && i.state === 'pending');
+    });
+    if (request?.kind !== 'permissionRequest') throw new Error('no request');
+    expect(request.input).toMatchObject({ copies: ['keep.env', 'omit.env'] });
+
+    // Both the repository and the set of ignored files changed while the card was open.
+    const base = commitFiles(repo, { '.worktreeinclude': 'keep.env\nnew.env\n' });
+    put(repo, 'new.env', 'new');
+    await ok('chat.respond', {
+      sessionId: c,
+      requestId: request.requestId,
+      decision: 'allow',
+      updatedInput: { threads, permissionMode: 'auto', copies: ['new.env'] },
+    });
+    expect((await done).isError).toBeUndefined();
+    withDb((db) => {
+      const rows = new ThreadStore(db.raw).of(c);
+      expect(rows.map((row) => row.state)).toEqual(['working', 'queued']);
+      for (const row of rows) {
+        expect(row.base).toBe(base);
+        expect(readFileSync(join(row.dir, 'keep.env'), 'utf8')).toBe('keep');
+        expect(existsSync(join(row.dir, 'omit.env'))).toBe(false);
+        expect(existsSync(join(row.dir, 'new.env'))).toBe(false);
+      }
+    });
   });
 
   it('holds a report while the owner has stopped the coordinator', async () => {

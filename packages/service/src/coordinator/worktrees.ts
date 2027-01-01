@@ -7,6 +7,7 @@
  * clean and on a branch, a branch only when its commits are elsewhere too, and
  * any git error while checking keeps both.
  */
+import { randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
 import {
   copyFile,
@@ -340,6 +341,7 @@ const dropBranch = async (
 };
 
 export class Worktrees {
+  private readonly snapshots = new Set<Promise<unknown>>();
   private readonly vcs: Vcs;
   private readonly root: string;
   private readonly onError: (e: unknown, ctx: string) => void;
@@ -615,7 +617,11 @@ export class Worktrees {
       const name = n === 1 ? slug : `${slug}-${n}`;
       const branch = `${prefix}${name}`;
       if ((await refSha(repo, `refs/heads/${branch}`)) !== null) continue;
-      const dir = path.join(root, name);
+      // Process grants, saved commands and other chats stay tied to a path
+      // even after removal. Give each worktree a fresh path, keeping it short.
+      const suffix = randomBytes(8).toString('hex');
+      const stem = name.slice(0, SLUG_MAX - suffix.length - 1).replace(/-$/, '');
+      const dir = path.join(root, `${stem}-${suffix}`);
       if (entries.some((e) => samePath(e, dir))) continue;
       try {
         await mkdir(dir);
@@ -627,12 +633,30 @@ export class Worktrees {
     }
   }
 
+  /** Background line counts can outlive the request that started them. */
+  async snapshotsSettled(): Promise<void> {
+    await Promise.allSettled(this.snapshots);
+  }
+
+  private async snapshot<T>(
+    dir: string,
+    fn: (git: (args: string[]) => Promise<Buffer>) => Promise<T>,
+  ): Promise<T> {
+    const work = this.withIndex(dir, fn);
+    this.snapshots.add(work);
+    try {
+      return await work;
+    } finally {
+      this.snapshots.delete(work);
+    }
+  }
+
   /**
    * Runs `fn` with git on a throwaway copy of the index that holds the whole
    * worktree, so untracked files compare like the rest and the thread's own
    * index is left alone.
    */
-  private async snapshot<T>(
+  private async withIndex<T>(
     dir: string,
     fn: (git: (args: string[]) => Promise<Buffer>) => Promise<T>,
   ): Promise<T> {

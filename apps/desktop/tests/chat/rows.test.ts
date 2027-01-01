@@ -171,6 +171,7 @@ describe('withShell', () => {
     ...over,
   });
   const ids = (items: ChatItem[]) => items.map((i) => i.id);
+  const at = (id: string, ts: number): ChatItem => user(id, undefined, { ts });
   const kinds = (rows: ReturnType<typeof withShell>) =>
     rows.map((r) => (r.kind === 'item' ? r.item.id : r.kind));
 
@@ -198,14 +199,74 @@ describe('withShell', () => {
     expect(kinds(rows)).toEqual(['e1', 'shell', 'a1']);
   });
 
-  it('an ended run that was not appended stays last', () => {
-    const items = [user('u1')];
-    const rows = withShell(
-      buildRows(items),
-      run({ state: 'ended', endReason: 'session' }),
-      ids(items),
-    );
-    expect(kinds(rows)).toEqual(['u1', 'shell']);
+  it('a running command stays last, whatever came after it started', () => {
+    const items = [at('u1', 10), at('u2', 30), text('a2')];
+    const rows = withShell(buildRows(items), run({ startedAt: 20 }), ids(items));
+    expect(kinds(rows)).toEqual(['u1', 'u2', 'a2', 'shell']);
+  });
+
+  it('a run that just ended stays last until something newer comes', () => {
+    const items = [at('u1', 10), text('a1')];
+    const ended = run({ state: 'ended', endedAt: 20, exitCode: 0, endReason: 'exit' });
+    expect(kinds(withShell(buildRows(items), ended, ids(items)))).toEqual(['u1', 'a1', 'shell']);
+  });
+
+  it('a run that ended with the session stays where it ended', () => {
+    const ended = run({ state: 'ended', endedAt: 20, endReason: 'session' });
+    const items = [at('u1', 10), text('a1'), at('u2', 30), text('a2')];
+    expect(kinds(withShell(buildRows(items), ended, ids(items)))).toEqual([
+      'u1',
+      'a1',
+      'shell',
+      'u2',
+      'a2',
+    ]);
+  });
+
+  it('a tool call places it too, within a turn', () => {
+    const ended = run({ state: 'ended', endedAt: 20, endReason: 'session' });
+    const call = (id: string, startedAt: number): ChatItem =>
+      tool(id, 'Bash', { command: id }, { startedAt });
+    const items = [at('u1', 10), call('t1', 15), call('t2', 25)];
+    expect(kinds(withShell(buildRows(items), ended, ids(items)))).toEqual([
+      'u1',
+      't1',
+      'shell',
+      't2',
+    ]);
+  });
+
+  it('a run whose line is on an older page is left out until that page loads', () => {
+    const ended = run({ state: 'ended', endedAt: 20, entryId: 'e1', outputId: 'e2' });
+    const tail = [text('a2'), at('u3', 30), text('a3')];
+    expect(kinds(withShell(buildRows(tail), ended, ids(tail), true))).toEqual(['a2', 'u3', 'a3']);
+
+    const output: ChatItem = { kind: 'system', id: 'e2', level: 'info', text: 'a.txt' };
+    const all = [at('u1', 10), at('e1', 20), output, ...tail];
+    expect(kinds(withShell(buildRows(all), ended, ids(all)))).toEqual([
+      'u1',
+      'e1',
+      'shell',
+      'a2',
+      'u3',
+      'a3',
+    ]);
+  });
+
+  it('with nothing older to load, a run from before the first message comes first', () => {
+    const ended = run({ state: 'ended', endedAt: 20, endReason: 'session' });
+    const items = [at('u1', 30), text('a1')];
+    expect(kinds(withShell(buildRows(items), ended, ids(items)))).toEqual(['shell', 'u1', 'a1']);
+  });
+
+  it('without any times to go by, an ended run that was not appended stays last', () => {
+    const ended = run({ state: 'ended', endedAt: 20, endReason: 'session' });
+    const items = [text('a1'), text('a2')];
+    expect(kinds(withShell(buildRows(items), ended, ids(items), true))).toEqual([
+      'a1',
+      'a2',
+      'shell',
+    ]);
   });
 
   it('without a run, a ! line and its output render as plain rows', () => {

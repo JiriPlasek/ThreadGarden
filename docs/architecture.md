@@ -428,6 +428,10 @@ output into one `shell.output` event per 50 ms (at most 64 KB each) and caps it 
 the window. Closing a tab or window doesn't stop a command; it redraws from the
 scrollback when the chat is opened again.
 
+The block sits at the end of the chat while the command runs, then stays where it
+ended: right after its `! command` line, or by time when that line isn't in the chat
+(`withShell`). A command from before the loaded page shows once that page is loaded.
+
 When the command ends (by itself or by **Stop**), the service appends it to the
 chat without starting a turn, in the CLI's format: two user messages sent with
 `shouldQuery: false`, `<bash-input>CMD</bash-input>`, then
@@ -787,6 +791,11 @@ service and the UI; the service validates every request.
   start numbers events in a new epoch (`epoch × 2³²`, the epoch persisted and
   advanced at every start), so a seq from a previous service process can never
   match and always gives `GAP`.
+  The chats on screen catch up first, including both sides of a team. Other
+  chats follow one at a time or when shown. The service also answers `GAP` when
+  missed events exceed 1,048,576 characters of serialized data (`SINCE_CHARS`).
+  After a timeout, the UI retries `chat.open` for a visible chat after five
+  seconds and doubles the delay for each further timeout, up to a minute.
 - **Streaming** is coalesced: a chat emits at most one `chat.items` event per
   33 ms, and items are upserted by id (a streamed text item keeps its id while
   it grows; a tool result updates its call).
@@ -2032,14 +2041,17 @@ no new protocol version: an older client sees threads as ordinary chats.
   `commit_thread`. `chatThreads.list` and
   `list_threads` have threads at rest that still have a folder measured again, each
   at most once a minute.
-- **The folder:** `<data dir>/worktrees/<name>`, on the branch
+- **The folder:** `<data dir>/worktrees/<short name>-<random suffix>`, on the branch
   `threads/<name>`, from the commit the coordinator's folder was on at the
   approval. In a repository with a branch named `threads`, git allows no such
   name, so it is `threads-<name>` there. The name is made from the title, with a
-  number when it is taken. On Windows git is told to allow long paths.
+  number when it is taken. A fresh suffix keeps a new thread from inheriting
+  another folder's saved commands or process access when a branch name is reused.
+  The folder name is at most 40 characters. On Windows git is told to allow long paths.
   Uncommitted changes aren't there. `CLAUDE.local.md`,
   `.claude/settings.local.json` and what `.worktreeinclude` matches are copied, as
-  far as git ignores them. The service's own git calls here run without hooks and
+  far as git ignores them. Only paths shown on the plan that still qualify at
+  approval are copied. The service's own git calls here run without hooks and
   `core.fsmonitor`, which a thread may have edited.
 
 **States.** `queued` waits for a place: `chatThreadsAtOnce` threads (3, from 1 to
@@ -3201,9 +3213,12 @@ machine (`wss://`, the certificate checked against the pin before anything is
 sent, the device token in the subprotocol) and pipes the two sockets. Frames
 go through verbatim both ways; the relay never parses, logs or rewrites
 them. Frames the UI sends before the link is up wait for it (10 s, then
-4502). The link is pinged every 15 s, and one whose pong has not come back by
-the next ping is dead (a Wi-Fi drop sends no close): it is ended and the UI
-told 4502. A certificate date error is a clock problem, reported as
+4502). The link is pinged 15 s after the last ping was answered, and one that
+brings nothing at all within 15 s of a ping is dead (a Wi-Fi drop sends no
+close): it is ended and the UI told 4502. Any byte counts, not only the pong,
+which on a slow link waits behind a large reply still coming in. The link is
+looked at every second; a look more than 5 s late means this device slept, so
+the link is pinged at once and has 3 s to answer. A certificate date error is a clock problem, reported as
 unreachable (and logged), not as another machine. Moving a machine
 (`machines.update` with a new address or port; the pin stays) closes its
 relays 4502 so the UI reconnects to the new address; removing it forgets the
@@ -4345,6 +4360,17 @@ Decisions made during the build that change behaviour described in the design:
   service resolves a leading skill name to its native path on the machine
   for a new turn or a steer. If lookup fails the typed text goes through
   unchanged. A `skills/changed` event invalidates the lookup.
+- **Model and effort pickers.** Claude Code can report a full model id in
+  `system/init` and an alias in its model list. The header looks for an exact
+  value first, then a matching `resolvedModel` in `chat.models`. Both the name
+  and the effort levels come from that row. Codex uses the catalog default
+  for `codex:default`. A paused chat can show the remembered Claude list
+  or Codex catalog without starting a turn. In solo mode, changing either setting
+  runs the same resume check as sending, then calls `chat.wake` and applies
+  the choice. If the list has no matching row, **Wake to load models** asks
+  the chat's own process for a fresh list without sending a prompt. Team
+  settings save choices for each paused agent without waking it and update
+  the choices held in memory so the next turn uses the new settings.
 - **Effort** is set with `/effort <level>`, as in the terminal, so Claude Code
   also saves the pick as the model's default and it outlives a restart, an
   update, a fork or a move. The command waits behind the running turn,

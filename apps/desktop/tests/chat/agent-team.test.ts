@@ -286,6 +286,59 @@ it.each([true, false])('gates paused peer controls on host support (%s)', async 
   await waitFor(() => expect(model.disabled).toBe(!supported));
 });
 
+it('offers both sleeping agents their own effort levels and refreshes the list on resume', async () => {
+  const { server, app } = await open(true, true);
+  const claude = app.chats.get('a')!;
+  claude.status = 'paused';
+  claude.header = { model: 'claude-opus-5-6', effort: 'medium' };
+  claude.peer!.header = { model: 'codex:default', effort: 'medium' };
+  const opus = {
+    value: 'opus',
+    resolvedModel: 'claude-opus-5-6',
+    displayName: 'Opus 5.6',
+    description: '',
+    supportedEffortLevels: ['medium', 'max'],
+  };
+  const fast = {
+    value: 'codex:fast',
+    displayName: 'Fast',
+    description: '',
+    isDefault: true,
+    supportedEffortLevels: ['medium', 'xhigh'],
+  };
+  const mini = {
+    ...fast,
+    value: 'codex:mini',
+    displayName: 'Mini',
+    isDefault: false,
+    supportedEffortLevels: ['low'],
+  };
+  server.handlers['chat.models'] = () => [opus, fast, mini];
+  claude.models = null;
+  await userEvent.selectOptions(await mode(), 'both');
+  await userEvent.click(screen.getByRole('button', { name: 'Team settings' }));
+  const picker = (name: string) => screen.getByRole('combobox', { name }) as HTMLSelectElement;
+  await waitFor(() => expect(picker('Claude model').value).toBe('opus'));
+  expect(picker('Claude model').selectedOptions[0]?.text).toBe('Opus 5.6');
+  expect(picker('Codex model').value).toBe('codex:fast');
+  await userEvent.selectOptions(picker('Claude effort'), 'max');
+  await userEvent.selectOptions(picker('Codex effort'), 'xhigh');
+  expect(server.calls('chat.setEffort').map((c) => c.params)).toEqual([
+    { sessionId: 'a', value: 'max' },
+    { sessionId: peer, value: 'xhigh' },
+  ]);
+  expect(server.calls('chat.wake')).toHaveLength(0);
+  expect(server.calls('chat.send')).toHaveLength(0);
+  await userEvent.selectOptions(picker('Codex model'), 'codex:mini');
+  await waitFor(() =>
+    expect(picker('Codex effort').selectedOptions[0]?.text).toBe('Default effort'),
+  );
+  expect(within(picker('Codex effort')).queryByText('xhigh')).toBeNull();
+  server.handlers['chat.models'] = () => [{ ...mini, supportedEffortLevels: ['low', 'medium'] }];
+  server.push('chat.status', { sessionId: peer, status: 'idle', seq: 2 });
+  await waitFor(() => expect(picker('Codex effort').options).toHaveLength(3));
+});
+
 it('shows provider-specific team controls and changes the peer during a run', async () => {
   const { server } = await open();
   await userEvent.selectOptions(await mode(), 'both');

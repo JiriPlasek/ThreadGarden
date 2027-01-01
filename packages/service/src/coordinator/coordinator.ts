@@ -140,7 +140,11 @@ export class Coordinator {
    * Starts an approved plan. Resolves once every worktree is made and the first
    * threads were begun; a chat that then can't be made shows in its state.
    */
-  async start(coordinatorId: string, plan: ThreadPlan): Promise<ChatThread[]> {
+  async start(
+    coordinatorId: string,
+    plan: ThreadPlan,
+    approvedCopies: readonly string[] = [],
+  ): Promise<ChatThread[]> {
     const { chats, trees } = this.deps;
     const cwd = chats.cwd(coordinatorId);
     if (cwd === undefined) throw new ServiceError('NOT_FOUND', "The chat's folder is not known.");
@@ -152,7 +156,12 @@ export class Coordinator {
     this.unstored.add(token);
 
     const run = async (): Promise<ChatThread[]> => {
-      const { repo, base } = await origin;
+      const current = await origin;
+      const { repo, base } = current;
+      // The card may have waited for days. Keep only the files it named that
+      // still qualify, even if .worktreeinclude now matches more files.
+      const approved = new Set(approvedCopies);
+      const source = { ...current, copies: current.copies.filter((file) => approved.has(file)) };
       const first = (this.deps.store.of(coordinatorId).at(-1)?.position ?? -1) + 1;
       const projectId = this.deps.projectOf(cwd);
       const rows: ThreadRow[] = [];
@@ -181,7 +190,7 @@ export class Coordinator {
         rows.push(row);
         if (token.stopped) continue;
         try {
-          Object.assign(row, await trees.create(await origin, item.title), { worktree: 'present' });
+          Object.assign(row, await trees.create(source, item.title), { worktree: 'present' });
         } catch (err) {
           this.deps.onError(err, `making the worktree of thread ${row.sessionId}`);
           Object.assign(row, { state: 'failed', error: messageOf(err) });

@@ -55,7 +55,7 @@
   $effect(() => {
     if (readOnly || (!selected && !running)) return;
     for (const { chat } of agents) {
-      if (chat.loaded && !chat.models && (chat.ownedLive || choices))
+      if (chat.loaded && (chat.ownedLive ? !chat.modelsFromLive : choices && !chat.models))
         void chats.loadModels(chat.sessionId).catch((error: unknown) => {
           problem = error instanceof Error ? error.message : String(error);
         });

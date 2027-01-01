@@ -67,11 +67,17 @@ export const openLink = (opts: {
   timeoutMs: number;
   /** Largest frame accepted from the peer (default ws's 100 MiB). */
   maxPayload?: number;
-}): { ws: WebSocket; opened: Promise<PeerCertificate> } => {
+}): {
+  ws: WebSocket;
+  opened: Promise<PeerCertificate>;
+  /** Bytes the peer has sent so far: part of a frame counts, before `ws` can say anything of it. */
+  received(): number;
+} => {
   let failure: LinkError | undefined;
   let peer: PeerCertificate | undefined;
   /** The TLS socket until it is handed over: destroyed when the link gives up first. */
   let handshaking: TLSSocket | undefined;
+  let connected: TLSSocket | undefined;
   const fail = (err: LinkError): void => {
     failure ??= err;
   };
@@ -119,6 +125,7 @@ export const openLink = (opts: {
       peer = { certPem: new X509Certificate(cert.raw).toString(), fingerprint };
       handedOver = true;
       handshaking = undefined;
+      connected = socket;
       done(null, socket);
     });
     return undefined;
@@ -162,7 +169,15 @@ export const openLink = (opts: {
   });
   // A caller that only listens on `ws` must not get an unhandled rejection.
   opened.catch(() => {});
-  return { ws, opened };
+  return { ws, opened, received: () => connected?.bytesRead ?? 0 };
+};
+
+/** The link `openFirstLink` won, and the address it is to; `received` as `openLink`'s. */
+export type OpenedLink = {
+  ws: WebSocket;
+  peer: PeerCertificate;
+  address: string;
+  received(): number;
 };
 
 /** How long `openFirstLink` gives an address before the next one joins. */
@@ -199,7 +214,7 @@ export const openFirstLink = (opts: {
   /** Largest frame accepted from the peer (default ws's 100 MiB). */
   maxPayload?: number;
 }): {
-  opened: Promise<{ ws: WebSocket; peer: PeerCertificate; address: string }>;
+  opened: Promise<OpenedLink>;
   cancel(): void;
 } => {
   const staggerMs = opts.staggerMs ?? ADDRESS_STAGGER_MS;
@@ -210,14 +225,12 @@ export const openFirstLink = (opts: {
   let next = 0;
   let settled = false;
   let stagger: ReturnType<typeof setTimeout> | undefined;
-  let resolve!: (won: { ws: WebSocket; peer: PeerCertificate; address: string }) => void;
+  let resolve!: (won: OpenedLink) => void;
   let reject!: (err: LinkError) => void;
-  const opened = new Promise<{ ws: WebSocket; peer: PeerCertificate; address: string }>(
-    (res, rej) => {
-      resolve = res;
-      reject = rej;
-    },
-  );
+  const opened = new Promise<OpenedLink>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
   // A caller that cancels without listening must not get an unhandled rejection.
   opened.catch(() => {});
 
@@ -263,7 +276,7 @@ export const openFirstLink = (opts: {
       start();
       return;
     }
-    const { ws } = link;
+    const { ws, received } = link;
     attempts.add(ws);
     // Held until the caller has attached its listeners (resumed below).
     ws.once('open', () => {
@@ -277,7 +290,7 @@ export const openFirstLink = (opts: {
           return;
         }
         settle(ws);
-        resolve({ ws, peer, address });
+        resolve({ ws, peer, address, received });
         // After the continuations of `opened` (microtasks) have run.
         setImmediate(() => ws.resume());
       },

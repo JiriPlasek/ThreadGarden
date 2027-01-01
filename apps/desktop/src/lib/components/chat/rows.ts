@@ -179,27 +179,57 @@ export const buildRows = (
   return rows;
 };
 
+/** A row of Turns that stands for finished tasks (`ConciseRow`). */
+type SummaryRow = { kind: 'taskSummary'; key: string; itemIds: string[] };
+
+/** When the row's first item came (epoch ms), for the kinds of item that say. */
+const timeOfRow = (row: Row | SummaryRow): number | undefined => {
+  if (row.kind === 'toolGroup') return row.items[0]?.startedAt;
+  if (row.kind !== 'item') return undefined;
+  const { item } = row;
+  if (item.kind === 'toolCall') return item.startedAt;
+  return 'ts' in item ? item.ts : undefined;
+};
+
 /**
- * Adds the chat's `!` command to `rows`. Once its lines are in the chat
- * (`run.entryId` is among `itemIds`) the block sits right after the `! command`
- * line and the output entry (`run.outputId`, else `<entryId>:out`) is hidden: the
- * block shows it. Until then, or when the run ended without being appended, the
- * block comes last.
+ * Adds the chat's `!` command to `rows`, where it happened:
+ * - its lines are in the chat (`run.entryId` is among `itemIds`): right after the
+ *   `! command` line. The output entry (`run.outputId`, else `<entryId>:out`) is
+ *   hidden: the block shows it;
+ * - still running: last, so it stays in view to watch and type in;
+ * - ended, without its lines here (never appended, or they are on an older page):
+ *   before the first row that came after it ended. When that would be above
+ *   everything loaded and there is more to load (`hasMore`), it is left out until
+ *   its page is here.
  */
-export const withShell = <R extends Row | { kind: 'taskSummary'; key: string; itemIds: string[] }>(
+export const withShell = <R extends Row | SummaryRow>(
   rows: readonly R[],
   run: ShellRun,
   itemIds: readonly string[],
+  hasMore = false,
 ): (R | ShellRow)[] => {
   const block: ShellRow = { kind: 'shell', key: `shell:${run.runId}`, run, itemIds: [] };
   const entry = run.entryId;
-  if (entry === undefined || !itemIds.includes(entry)) return [...rows, block];
-  const out = run.outputId ?? `${entry}:out`;
-  /** The row of item `id` (Turns' task summaries are never one). */
-  const isItem = (r: R, id: string): boolean =>
-    r.kind === 'item' && 'item' in r && r.item.id === id;
-  const shown = rows.filter((r) => !isItem(r, out));
-  const i = shown.findIndex((r) => isItem(r, entry));
-  if (i < 0) return [...shown, block];
-  return [...shown.slice(0, i + 1), block, ...shown.slice(i + 1)];
+  if (entry !== undefined && itemIds.includes(entry)) {
+    const out = run.outputId ?? `${entry}:out`;
+    /** The row of item `id` (Turns' task summaries are never one). */
+    const isItem = (r: R, id: string): boolean =>
+      r.kind === 'item' && 'item' in r && r.item.id === id;
+    const shown = rows.filter((r) => !isItem(r, out));
+    const i = shown.findIndex((r) => isItem(r, entry));
+    if (i < 0) return [...shown, block];
+    return [...shown.slice(0, i + 1), block, ...shown.slice(i + 1)];
+  }
+  if (run.state !== 'ended') return [...rows, block];
+  const endedAt = run.endedAt ?? run.startedAt;
+  let earlier = false;
+  for (const [i, row] of rows.entries()) {
+    const time = timeOfRow(row);
+    if (time === undefined) continue;
+    if (time > endedAt) {
+      return hasMore && !earlier ? [...rows] : [...rows.slice(0, i), block, ...rows.slice(i)];
+    }
+    earlier = true;
+  }
+  return [...rows, block];
 };

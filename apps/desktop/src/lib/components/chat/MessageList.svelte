@@ -254,6 +254,7 @@
             contentRows,
             shell.run,
             items.map((it) => it.id),
+            hasMore,
           )
         : contentRows,
       mem.turnKeys,
@@ -331,6 +332,7 @@
             chatRows,
             shell.run,
             items.map((it) => it.id),
+            hasMore,
           )
         : chatRows),
     ...(waitingShown ? [WAITING_ROW] : []),

@@ -12,6 +12,7 @@ import {
 import { z } from 'zod';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Logger } from '../../src/logger.js';
+import { SINCE_CHARS } from '../../src/server/handlers/chat.js';
 import { startService, type ServiceHandle, type StartOptions } from '../../src/main.js';
 import type { PermissionUpdate, SessionMessage } from '../../src/sdk/adapter.js';
 import type { ExternalSession } from '../../src/external/poller.js';
@@ -1689,6 +1690,7 @@ describe('chat handlers', () => {
         resolvedModel: 'claude-sonnet-5-5',
       },
     ];
+    const expected = [{ ...claudeRows[1], isDefault: true }, claudeRows[2]];
     const live = async (models: typeof claudeRows) => {
       const adapter = new FakeAdapter();
       await start(adapter);
@@ -1699,10 +1701,6 @@ describe('chat handlers', () => {
 
     it('has no "default" row: the row it resolves to is marked as the default', async () => {
       const { sessionId } = await live(claudeRows);
-      const expected = [
-        { value: 'opus', displayName: 'Opus', description: 'Most capable', isDefault: true },
-        { value: 'sonnet', displayName: 'Sonnet', description: 'Fast' },
-      ];
       expect(await ok('chat.models', { sessionId })).toEqual(expected);
       expect(await ok('chat.models', {})).toEqual(expected);
     });
@@ -1713,10 +1711,11 @@ describe('chat handlers', () => {
         {
           value: 'default',
           displayName: 'Fable 5.1',
+          resolvedModel: 'claude-fable-5-1',
           description: 'Opus 5.5 · Most capable',
           isDefault: true,
         },
-        { value: 'sonnet', displayName: 'Sonnet', description: 'Fast' },
+        claudeRows[2],
       ]);
     });
 
@@ -1735,10 +1734,8 @@ describe('chat handlers', () => {
         sessionEnv: { PATH: '/usr/bin' },
         installSignalHandlers: false,
       });
-      expect(await ok('chat.models', {})).toEqual([
-        { value: 'opus', displayName: 'Opus', description: 'Most capable', isDefault: true },
-        { value: 'sonnet', displayName: 'Sonnet', description: 'Fast' },
-      ]);
+      expect(await ok('chat.models', { sessionId })).toEqual(expected);
+      expect(await ok('chat.models', {})).toEqual(expected);
     }, 15_000);
   });
 
@@ -1861,6 +1858,26 @@ describe('chat handlers', () => {
   it('chat.since for a seq this service never issued is a GAP', async () => {
     await start(new FakeAdapter());
     expect(await code('chat.since', { sessionId: 'whatever', seq: 3 })).toBe('GAP');
+  });
+
+  it('chat.since for more than a fresh open would send is a GAP', async () => {
+    const adapter = new FakeAdapter();
+    addHistory(adapter, 'h1', 1);
+    await start(adapter);
+    await ok('chat.send', { sessionId: 'h1', text: 'go on' });
+    streamedReply(adapter, 'short');
+    await settle();
+    const { seq } = await ok<Opened>('chat.open', { sessionId: 'h1', tail: 50 });
+    await ok('chat.send', { sessionId: 'h1', text: 'more' });
+    streamedReply(adapter, 'x'.repeat(SINCE_CHARS / 2));
+    await settle();
+    expect(await ok('chat.since', { sessionId: 'h1', seq })).toMatchObject({
+      events: expect.any(Array),
+    });
+    await ok('chat.send', { sessionId: 'h1', text: 'even more' });
+    streamedReply(adapter, 'x'.repeat(SINCE_CHARS));
+    await settle();
+    expect(await code('chat.since', { sessionId: 'h1', seq })).toBe('GAP');
   });
 
   it('polls external sessions once claude is found after startup, without error noise before', async () => {
