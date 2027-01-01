@@ -814,35 +814,55 @@ describe('buckets: chat.archiveOlder', () => {
     expect(await t.call('chat.archiveOlder', { olderThanDays: 30 })).toEqual({ archived: 1 });
   });
 
-  it('counts and takes a thread with its coordinator only, whatever its own pin', async () => {
+  it('takes a group only when its coordinator and every thread are old and idle', async () => {
     const ended: string[][] = [];
-    const active = new Set<string>();
     const t = await setup(12, 3, undefined, {
       rows: () => [
         { sessionId: 'session-9', coordinatorId: 'session-1' },
         { sessionId: 'session-0', coordinatorId: 'session-10' },
         { sessionId: 'session-2', coordinatorId: 'session-3' },
+        { sessionId: 'session-4', coordinatorId: 'session-5' },
       ],
-      isActive: (id) => active.has(id),
+      isActive: (id) => id === 'session-2',
       end: (ids) => ended.push([...ids]),
     });
-    // The cut is between 5 and 6: session-10 stays and so does its old thread.
+    // 9 and 10 are recent, and 2 is working. Only 5 and its thread 4 can go.
     t.setNow(BASE + 30 * DAY + 5.5 * 60_000);
-    await t.call('meta.update', { sessionId: 'session-9', pinned: true });
-    active.add('session-2');
-    // Old: 1 (with 9), 4 and 5. 3 has a thread at work.
     const tidy = { olderThanDays: 30 };
-    expect(await t.call('chat.archiveOlder', { ...tidy, dryRun: true })).toEqual({ archived: 4 });
+    expect(await t.call('chat.archiveOlder', { ...tidy, dryRun: true })).toEqual({ archived: 2 });
     expect(ended).toEqual([]);
-    expect(await t.call('chat.archiveOlder', tidy)).toEqual({ archived: 4 });
-    expect(ended).toEqual([['session-9']]);
-    expect((await t.ids({ kind: 'archived' })).sort()).toEqual([
-      'session-1',
-      'session-4',
-      'session-5',
-      'session-9',
-    ]);
+    expect(await t.call('chat.archiveOlder', tidy)).toEqual({ archived: 2 });
+    expect(ended).toEqual([['session-4']]);
+    expect((await t.ids({ kind: 'archived' })).sort()).toEqual(['session-4', 'session-5']);
   });
+
+  it.each(['pinned', 'unread', 'on hold', 'back from hold', 'live'])(
+    'keeps the entire group when a thread is %s',
+    async (why) => {
+      const ended: string[][] = [];
+      const t = await setup(3, 1, undefined, {
+        rows: () => [
+          { sessionId: 'session-1', coordinatorId: 'session-0' },
+          { sessionId: 'session-2', coordinatorId: 'session-0' },
+        ],
+        isActive: () => false,
+        end: (ids) => ended.push([...ids]),
+      });
+      t.setNow(BASE + 31 * DAY);
+      if (why === 'pinned') await t.call('meta.update', { sessionId: 'session-2', pinned: true });
+      if (why === 'unread') t.db.setTurnEnded('session-2', 1);
+      if (why === 'on hold') await t.setBucket(['session-2'], 'onHold');
+      if (why === 'back from hold') await t.setBucket(['session-2'], 'onHold', { holdUntil: BASE });
+      if (why === 'live') t.setLive([lc('session-2', '/work/proj-0', 'idle')]);
+      for (const dryRun of [true, false]) {
+        expect(await t.call('chat.archiveOlder', { olderThanDays: 30, dryRun })).toEqual({
+          archived: 0,
+        });
+      }
+      expect(ended).toEqual([]);
+      expect(await t.ids({ kind: 'archived' })).toEqual([]);
+    },
+  );
 
   it('one project, or the Active place without hidden projects', async () => {
     const t = await setup();

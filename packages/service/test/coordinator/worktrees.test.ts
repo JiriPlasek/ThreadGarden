@@ -549,10 +549,24 @@ describe.skipIf(!hasGit)('remove', () => {
     const { row } = await made(trees, repo);
     const at = row.dir;
     let begun = 0;
-    expect(await trees.remove(row, 'main', () => begun++)).toEqual(kept);
+    expect(
+      await trees.remove(row, 'main', () => {
+        begun++;
+        return true;
+      }),
+    ).toEqual(kept);
     expect(begun).toBe(1);
     expect(existsSync(path.join(at, 'late.txt'))).toBe(true);
     expect(errors).toHaveLength(1);
+  });
+
+  it('leaves the worktree and branch alone when cleanup is cancelled after Git checks', async () => {
+    const { repo, trees } = setup();
+    const { row } = await made(trees, repo);
+    expect(await trees.remove(row, 'main', () => false)).toEqual(kept);
+    expect(worktreeCount(repo)).toBe(2);
+    expect(existsSync(row.dir)).toBe(true);
+    expect(errors).toEqual([]);
   });
 
   it('removes nothing when it can not be noted first', async () => {

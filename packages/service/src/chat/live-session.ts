@@ -98,7 +98,13 @@ import type { TimelineObservation } from './timeline-activity.js';
 import { TaskTracker, agentRunning, runningCount, taskEnded, taskRunning } from './tasks.js';
 import type { ThreadgardenContext } from './tg-tools.js';
 import { processToolName } from './process-tools.js';
-import { approvedPlan, declinedPlan, PROPOSE_THREADS, type ThreadGuard } from './thread-tools.js';
+import {
+  approvedPlan,
+  declinedPlan,
+  PROPOSE_THREADS,
+  type ThreadApproval,
+  type ThreadGuard,
+} from './thread-tools.js';
 import type { ProcessGuard } from '../processes/agent.js';
 
 /** Threadgarden's record of which sessions have a live process (Task 6 backs it with the db). */
@@ -384,6 +390,8 @@ type Pending = {
   item: PermissionItem;
   suggestions: PermissionUpdate[];
   what: string;
+  /** Only a plan raised by threadGuard needs its answer checked before publication. */
+  checkPlan?: (input: unknown) => ThreadApproval;
   settle(r: PermissionResult): void;
 };
 type Rec = Record<string, unknown>;
@@ -1149,11 +1157,14 @@ export class LiveSession {
       this.finish(requestId, 'denied', { behavior: 'deny', message });
       return;
     }
+    // Check the raw input: omitted means "as proposed", malformed must stay invalid.
+    const approval = p.checkPlan?.(d.updatedInput);
+    if (approval && 'refused' in approval) {
+      this.finish(requestId, 'denied', { behavior: 'deny', message: approval.refused });
+      return;
+    }
     const r: PermissionResult = { behavior: 'allow' };
     if (isRec(d.updatedInput)) r.updatedInput = d.updatedInput;
-    // For a plan of threads no input means "as proposed", so a malformed one has to stay invalid.
-    else if (d.updatedInput !== undefined && requestId.startsWith(PLAN_REQUEST))
-      r.updatedInput = {};
     if (d.decision === 'allowAlways') {
       const chosen = p.suggestions[d.suggestionIndex ?? 0];
       if (chosen) r.updatedPermissions = [chosen];
@@ -1904,14 +1915,21 @@ export class LiveSession {
       approve: async (proposal) => {
         const requestId = `${PLAN_REQUEST}${randomUUID()}`;
         const count = proposal.threads.length;
-        const answer = await this.canUseTool(PROPOSE_THREADS, proposal, {
-          requestId,
-          toolUseID: requestId,
-          signal,
-          title: `Start ${count} ${count === 1 ? 'thread' : 'threads'}?`,
-        });
-        if (answer?.behavior === 'allow') return approvedPlan(proposal, answer.updatedInput);
-        const said = answer?.message;
+        let checked: ThreadApproval | undefined;
+        const answer = await this.askPermission(
+          PROPOSE_THREADS,
+          proposal,
+          {
+            requestId,
+            toolUseID: requestId,
+            signal,
+            title: `Start ${count} ${count === 1 ? 'thread' : 'threads'}?`,
+          },
+          (input) => (checked = approvedPlan(proposal, input)),
+        );
+        // A validation refusal belongs to the service, not to the owner's feedback.
+        if (checked) return checked;
+        const said = answer.behavior === 'deny' ? answer.message : undefined;
         return declinedPlan(said === DEFAULT_DENY_MESSAGE ? undefined : said);
       },
     };
@@ -1956,7 +1974,15 @@ export class LiveSession {
     };
   }
 
-  private readonly canUseTool: CanUseTool = (toolName, input, options) => {
+  private readonly canUseTool: CanUseTool = (toolName, input, options) =>
+    this.askPermission(toolName, input, options);
+
+  private askPermission(
+    toolName: string,
+    input: Rec,
+    options: Parameters<CanUseTool>[2],
+    checkPlan?: Pending['checkPlan'],
+  ): Promise<PermissionResult> {
     const { requestId, signal } = options;
     const cancelled: PermissionResult = { behavior: 'deny', message: 'Request cancelled' };
     if (!this.session || signal.aborted) return Promise.resolve(cancelled);
@@ -1987,6 +2013,7 @@ export class LiveSession {
         item,
         suggestions,
         what,
+        ...(checkPlan && { checkPlan }),
         settle: (r) => {
           signal.removeEventListener('abort', onAbort);
           resolve(r);
@@ -1997,7 +2024,7 @@ export class LiveSession {
       this.setStatus('needsYou');
       this.out({ event: 'needsYou', data: { ...this.describeChat(), what } });
     });
-  };
+  }
 
   /** Session id, title and project name for notifications (`describe`, else first message / cwd). */
   private describeChat(): { sessionId: string; title: string; projectName: string } {

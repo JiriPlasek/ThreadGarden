@@ -523,6 +523,21 @@ describe('stopping', () => {
     expect(chats.interrupted).toEqual([id(0), id(1), id(0)]);
   });
 
+  it('keeps a place occupied until a failed interrupt is resolved', async () => {
+    atOnce = 1;
+    await c.start('lead', planOf(2));
+    const gate = chats.interrupting.close(id(0));
+    const stop = c.stop(id(0), 'owner');
+    gate.reject(new Error('Still running'));
+    await expect(stop).rejects.toMatchObject({ code: 'STOP_FAILED' });
+    expect(states()).toEqual(['stopped', 'queued']);
+    expect(c.list('lead')[0]!.error).toMatch(/still be running/);
+    chats.interrupting.open(id(0));
+    await c.stop(id(0), 'owner');
+    expect(states()).toEqual(['stopped', 'working']);
+    expect(c.list('lead')[0]!.error).toBeUndefined();
+  });
+
   it('tells the coordinator when its attempt to stop a thread failed', async () => {
     await c.start('lead', planOf(1));
     chats.interrupting.close(id(0)).reject(new Error('Still running'));

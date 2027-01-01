@@ -46,6 +46,7 @@ const setup = () => {
     fails: false,
     external: [] as string[] | null,
     stays: false,
+    beforeRemoval: () => {},
   };
   const archive = new ThreadArchive({
     store,
@@ -53,7 +54,8 @@ const setup = () => {
       branchOf: async () => 'main',
       remove: async (row, into, begins) => {
         if (world.fails) throw new Error('git is gone');
-        begins?.();
+        world.beforeRemoval();
+        if (begins?.() === false) return { worktree: 'present', branchKept: true };
         atStart.push(store.get(row.sessionId)?.worktree);
         if (world.stays) return { worktree: 'present', branchKept: true };
         removed.push(`${row.dir} into ${into}`);
@@ -109,6 +111,25 @@ describe('the folder of an archived thread', () => {
     expect(removed).toEqual([]);
     expect(store.get('t')?.worktree).toBe('present');
   });
+
+  it.each(['restored', 'in use', 'deleted', 'reassigned'])(
+    'cancels cleanup when the thread is %s during Git checks',
+    async (change) => {
+      const { store, removed, atStart, world, archive } = setup();
+      world.beforeRemoval = () => {
+        if (change === 'restored') world.archived = false;
+        if (change === 'in use') world.inUse = true;
+        if (change === 'deleted') store.remove('t');
+        if (change === 'reassigned') store.add([{ ...ROW, sessionId: 'other', position: 1 }]);
+      };
+      archive.archived(['t']);
+      await archive.settled('t');
+      expect(atStart).toEqual([]);
+      expect(removed).toEqual([]);
+      if (change === 'deleted') expect(store.get('t')).toBeUndefined();
+      else expect(store.get('t')?.worktree).toBe(change === 'reassigned' ? 'removed' : 'present');
+    },
+  );
 
   it.each([
     ['an agent runs in it outside Threadgarden', ['/trees/t']],

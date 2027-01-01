@@ -294,13 +294,13 @@ const holdsRepository = async (tree: Repo): Promise<boolean> => {
  * Removes a worktree that has nothing uncommitted and no commit only it holds.
  * `begins` is called once all is checked, before anything is deleted.
  */
-const removeClean = async (repo: Repo, tree: Repo, begins: () => void): Promise<boolean> => {
+const removeClean = async (repo: Repo, tree: Repo, begins: () => boolean): Promise<boolean> => {
   if (tree.commonDir !== repo.commonDir) return false;
   // Detached (a rebase under way, say): its commits may be on no branch.
   if (!(await tree.ok(['symbolic-ref', '-q', 'HEAD']))) return false;
   if ((await tree.text(STATUS)) !== '' || (await hasHidden(tree))) return false;
   if ((await holdsWorktree(repo, tree.top)) || (await holdsRepository(tree))) return false;
-  begins();
+  if (!begins()) return false;
   // git looks again itself: it must see untracked files too.
   await repo.git(['-c', 'status.showUntrackedFiles=normal', 'worktree', 'remove', tree.top], {
     kind: 'commit',
@@ -520,7 +520,7 @@ export class Worktrees {
   /**
    * Removes the thread's worktree when it is clean, then its branch when that
    * has no commit of its own or all are in `into`. `begins` is called just
-   * before the first file goes, and may throw to call it off.
+   * before the first file goes, and may return false to call it off.
    *
    * `removed` also when git gave up halfway: that folder is no work tree any
    * more, or not a whole one. What is left of it stays, since whatever stopped
@@ -529,7 +529,7 @@ export class Worktrees {
   async remove(
     row: ThreadRow,
     into: string,
-    begins: () => void = () => {},
+    begins: () => boolean = () => true,
   ): Promise<{ worktree: 'removed' | 'present'; branchKept: boolean }> {
     await this.inRoot(row.dir);
     const keep = async () => ({
@@ -540,13 +540,14 @@ export class Worktrees {
     if (!repo) return keep();
     return repo.write(async () => {
       if (await isGone(row.dir)) {
+        if (!begins()) return keep();
         await forget(repo, row.dir).catch(() => {});
       } else {
         let begun = false;
         try {
           const removed = await removeClean(repo, await this.at(row.dir), () => {
-            begins();
-            begun = true;
+            begun = begins();
+            return begun;
           });
           if (!removed) return keep();
         } catch (err) {

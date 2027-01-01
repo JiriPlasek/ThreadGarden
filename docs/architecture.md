@@ -1090,7 +1090,9 @@ when it is sent a message, or when it runs as an external session, which
 Threadgarden notices only while external-session polling is on (and `claude agents`
 is available). Sending a message to a chat on hold ends the hold too (Ruling
 R36). `chat.archiveOlder` archives a place's idle, seen, unpinned chats older
-than N days (with `dryRun` for the confirmation's count; Ruling R35). Quick
+than N days (with `dryRun` for the confirmation's count, Ruling R35). A
+coordinator and its threads move together only when all their unarchived
+chats qualify and no thread is queued. Quick
 search ranks archived matches after all others and flags them, keeping up to
 3 places for them (at most half the results), and the UI lists them in their
 own group.

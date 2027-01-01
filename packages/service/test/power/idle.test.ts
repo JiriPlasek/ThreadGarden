@@ -405,6 +405,7 @@ describe('power on a service', () => {
       headless,
       host: null,
       shell: { pty: null }, // the capability list below doesn't depend on the PTY module
+      memoryLimiter: null, // A local systemd installation must not change this fixture's capabilities.
       // An empty install folder, so a real headless install on this machine can't add `update`.
       update: { installBase: join(dir, 'install'), ...(updater ? { updater } : {}) },
       ...(headless ? { remote: { addresses: ['127.0.0.1'], port: 0 } } : {}),

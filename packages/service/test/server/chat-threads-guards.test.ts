@@ -171,6 +171,15 @@ describe.skipIf(!hasGit)('chats with threads: methods', () => {
     expect(runs(ids[1]!)).toBe(false);
   });
 
+  it('reports an interrupt failure while stopping the remaining threads', async () => {
+    const { c, ids } = await running('Parser', 'Docs');
+    processOf(ids[0]!).interrupt = async () => {
+      throw new Error('Command is still running');
+    };
+    expect((await call('chatThreads.stopAll', { sessionId: c })).error?.code).toBe('STOP_FAILED');
+    expect(processOf(ids[1]!).interrupted).toBe(1);
+  });
+
   it('says so when a stop could not be stored', async () => {
     const { ids } = await running('Parser');
     withDb((db) =>
@@ -906,11 +915,15 @@ describe.skipIf(!hasGit)('chats with threads: lists', () => {
       await ok('settings.set', { codexHome: join(dir, 'codex') });
       await eventually(async () => (await rows({ nest: true }))[0]!.threads!.length === 0);
     });
-    const from = client.events.length;
-    await ok('meta.update', { sessionId: c, customTitle: 'Lead' });
-    await eventually(() => client.events.slice(from).some((e) => tells(e, c)));
-    // A change of the coordinator is none of its threads.
-    expect(client.events.slice(from).some((e) => tells(e, ids[0]!))).toBe(false);
+    await client.close();
+  });
+
+  it('renaming the coordinator invalidates only its own row', async () => {
+    // Separate from the archive test: background folder removal also invalidates the child.
+    const { c } = await finished('Parser');
+    const client = await TestClient.connect(svc!.port, svc!.token);
+    await client.call('meta.update', { sessionId: c, customTitle: 'Lead' });
+    expect(client.events).toContainEqual({ event: 'sessions.changed', data: { sessionIds: [c] } });
     await client.close();
   });
 

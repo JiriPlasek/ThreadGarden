@@ -130,7 +130,8 @@ const allow = async (updatedInput?: unknown, items?: unknown[]) => {
     decision: 'allow',
     ...(updatedInput === undefined ? {} : { updatedInput }),
   });
-  return answer;
+  const item = session.snapshot(50).items.find((i) => i.id === request.id);
+  return { ...(await answer), settled: item };
 };
 const planOf = (items: unknown[], permissionMode: unknown = 'auto') => ({
   threads: items,
@@ -189,6 +190,7 @@ describe('propose_threads: the request', () => {
 describe('propose_threads: the answer', () => {
   it('starts the plan as proposed on a plain Allow', async () => {
     const r = await allow();
+    expect(r.settled).toMatchObject({ state: 'allowed' });
     expect(threads.started).toEqual([planOf([API, UI, DOCS])]);
     expect(r.isError).toBe(false);
     expect(r.text).toContain('t1 · API · Claude · working · branch threads/api');
@@ -232,6 +234,7 @@ describe('propose_threads: the answer', () => {
     ['null', null],
   ])('starts nothing for an answer with %s', async (_name, updatedInput) => {
     const r = await allow(updatedInput);
+    expect(r.settled).toMatchObject({ state: 'denied' });
     expect(threads.started).toEqual([]);
     expect(r).toMatchObject({ isError: true, text: expect.stringMatching(/^Nothing was started/) });
   });
@@ -240,6 +243,7 @@ describe('propose_threads: the answer', () => {
     threads.unavailable = { codex: 'Codex is not signed in.' };
     for (const answer of [undefined, planOf([{ ...API, agent: 'codex' }])]) {
       const r = await allow(answer);
+      expect(r.settled).toMatchObject({ state: 'denied' });
       expect(r).toMatchObject({ isError: true });
       expect(r.text).toContain('Codex is not signed in.');
     }
@@ -370,7 +374,11 @@ describe('what start tells the agent', () => {
 
   it('gives the text of a refused start', async () => {
     threads.failure = new ServiceError(CHAT_THREADS_ERRORS.noGit, 'This folder has no commit.');
-    expect(await allow()).toEqual({ isError: true, text: 'This folder has no commit.' });
+    expect(await allow()).toMatchObject({
+      isError: true,
+      text: 'This folder has no commit.',
+      settled: { state: 'allowed' },
+    });
   });
 });
 

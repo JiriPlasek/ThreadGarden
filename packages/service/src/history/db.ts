@@ -1689,8 +1689,6 @@ export class Db implements LiveRegistry {
     projectId?: string | undefined;
     excludeProjectIds?: string[];
     excludeIds?: string[];
-    /** Chats that go along whatever their own age. */
-    also?: string[];
     dryRun?: boolean;
   }): string[] {
     const where = [
@@ -1711,10 +1709,7 @@ export class Db implements LiveRegistry {
       `SELECT s.session_id FROM ${WITH_BUCKET}
        WHERE ${where.join(' AND ')} ORDER BY s.last_modified DESC, s.session_id`,
     );
-    const find = () => [
-      ...select.all(...params).map((r) => r.session_id as string),
-      ...(o.also ?? []),
-    ];
+    const find = () => select.all(...params).map((r) => r.session_id as string);
     if (o.dryRun) return find();
     let ids: string[] = [];
     this.inTransaction(() => {

@@ -156,7 +156,7 @@ export class Buckets {
    * last active more than `olderThanDays` ago, of one project or of the
    * Active place (hidden projects left out). Chats in use, pinned (Ruling
    * R35), unread or back from hold stay. A thread goes only with its
-   * coordinator, which stays while one is at work or queued. One transaction.
+   * coordinator. Keep the whole group if any chat is ineligible or a thread is queued.
    */
   archiveOlder(o: { projectId?: string | undefined; olderThanDays: number; dryRun?: boolean }): {
     archived: number;
@@ -174,25 +174,33 @@ export class Buckets {
         : { projectId: o.projectId }),
     };
     const threadsOf = this.threadsOf();
-    const also: string[] = [];
     if (threadsOf.size > 0) {
-      keep.push(...[...threadsOf.values()].flat());
-      for (const id of this.db.archiveOlder({ ...query, excludeIds: keep, dryRun: true })) {
-        const own = threadsOf.get(id);
-        if (!own) continue;
+      // Apply the same age, pin, bucket and activity checks to every chat first.
+      const eligible = new Set(this.db.archiveOlder({ ...query, excludeIds: keep, dryRun: true }));
+      const ending: string[] = [];
+      for (const [id, own] of threadsOf) {
+        if (!eligible.has(id)) {
+          keep.push(...own);
+          continue;
+        }
         const known = new Map(this.catalog.summaries(own).map((s) => [s.sessionId, s]));
-        if (this.threads?.isActive(id) || own.some((t) => this.runs(t, known.get(t)))) {
-          keep.push(id);
+        // A thread can be queued without a chat yet. Already archived children stay put.
+        const children = own.filter((t) => known.has(t) && known.get(t)!.bucket !== 'archived');
+        if (
+          this.threads?.isActive(id) ||
+          own.some((t) => this.runs(t, known.get(t))) ||
+          children.some((t) => !eligible.has(t))
+        ) {
+          keep.push(id, ...own);
         } else {
-          also.push(...own.filter((t) => known.has(t) && known.get(t)!.bucket !== 'archived'));
+          ending.push(...children);
         }
       }
-      if (!o.dryRun && also.length > 0) this.threads?.end(also);
+      if (!o.dryRun && ending.length > 0) this.threads?.end(ending);
     }
     const ids = this.db.archiveOlder({
       ...query,
       excludeIds: keep,
-      also,
       ...(o.dryRun ? { dryRun: true } : {}),
     });
     if (!o.dryRun && ids.length > 0) this.changed(ids, 'archived');

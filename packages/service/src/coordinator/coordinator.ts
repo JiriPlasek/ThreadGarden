@@ -76,6 +76,9 @@ type Stopper = 'owner' | 'coordinator';
 const isRunning = (s: ChatThread['state'] | ChatStatus | undefined): s is 'working' | 'needsYou' =>
   s === 'working' || s === 'needsYou';
 
+const STOP_WARNING =
+  'A thread or one of its commands may still be running. Check the thread before continuing.';
+
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 export class Coordinator {
@@ -319,7 +322,7 @@ export class Coordinator {
       return this.deliveries.deliver(sessionId);
     }
     // One with a message on its way, or still being made, is interrupted after that.
-    if (!this.isStarting(sessionId)) this.stopping.delete(sessionId);
+    if (!this.isStarting(sessionId)) this.releaseStop(sessionId);
     if (!isRunning(row.state)) return;
     const stoppedBy = this.unstoredStops.get(sessionId);
     if (stoppedBy) {
@@ -606,7 +609,9 @@ export class Coordinator {
   }
 
   private hasPlace(coordinatorId: string): boolean {
-    const running = this.deps.store.of(coordinatorId).filter((r) => isRunning(r.state));
+    const running = this.deps.store
+      .of(coordinatorId)
+      .filter((r) => isRunning(r.state) || this.stopping.has(r.sessionId));
     return running.length < this.deps.atOnce();
   }
 
@@ -630,7 +635,7 @@ export class Coordinator {
       await this.deps.chats.create({ sessionId, cwd, permissionMode, text });
     } catch (err) {
       this.creating.delete(sessionId);
-      this.stopping.delete(sessionId);
+      this.releaseStop(sessionId);
       await this.notStarted(sessionId, err);
       return;
     }
@@ -723,10 +728,7 @@ export class Coordinator {
     const results = await Promise.all(toInterrupt.map((id) => this.interrupt(id)));
     if (failures.length > 0) throw failures[0];
     if (results.includes(false)) {
-      throw new ServiceError(
-        'STOP_FAILED',
-        'A thread or one of its commands may still be running. Check the thread and try stopping it again.',
-      );
+      throw new ServiceError('STOP_FAILED', STOP_WARNING);
     }
   }
 
@@ -772,6 +774,7 @@ export class Coordinator {
     try {
       this.set(row, {
         state: 'stopped',
+        error: null,
         turnBy: null,
         nextMessage: null,
         ...(by === 'owner' && { ownerStopped: true }),
@@ -792,6 +795,11 @@ export class Coordinator {
       return true;
     } catch (err) {
       onError(err, `stopping thread ${sessionId}`);
+      // A stop during chat creation or handoff has already returned to its caller.
+      this.attempt(`recording the failed interrupt of ${sessionId}`, () => {
+        const row = this.deps.store.get(sessionId);
+        if (row?.state === 'stopped') this.set(row, { error: STOP_WARNING });
+      });
       return false;
     } finally {
       this.stoppedIfIdle(sessionId);
@@ -800,7 +808,14 @@ export class Coordinator {
 
   /** A stopped thread's turn is over, unless its chat still runs or is about to. */
   private stoppedIfIdle(sessionId: string, status = this.deps.chats.status(sessionId)): void {
-    if (!isRunning(status) && !this.isStarting(sessionId)) this.stopping.delete(sessionId);
+    if (!isRunning(status) && !this.isStarting(sessionId)) this.releaseStop(sessionId);
+  }
+
+  /** Don't let a queued thread take a place while its predecessor is still stopping. */
+  private releaseStop(sessionId: string): void {
+    if (!this.stopping.delete(sessionId)) return;
+    const row = this.deps.store.get(sessionId);
+    if (row?.state === 'stopped') this.fill(row.coordinatorId);
   }
 
   /** Its chat is being made or a message is on its way: idle does not mean over yet. */
