@@ -12,6 +12,7 @@ const row = (sessionId: string, over: Partial<ThreadRow> = {}): ThreadRow => ({
   title: `Title ${sessionId}`,
   task: 'Do it.\nAll of it.',
   agent: 'claude',
+  effort: null,
   permissionMode: 'acceptEdits',
   state: 'queued',
   branch: `threads/${sessionId}`,
@@ -33,6 +34,7 @@ const row = (sessionId: string, over: Partial<ThreadRow> = {}): ThreadRow => ({
 /** Every field away from what `row` gives it, the nullable ones filled. */
 const changed: Partial<ThreadRow> = {
   agent: 'codex',
+  effort: 'xhigh',
   permissionMode: 'bypassPermissions',
   state: 'failed',
   worktree: 'removed',
@@ -225,6 +227,7 @@ describe('ThreadStore', () => {
     const s = new ThreadStore(raw);
     s.add([row('a')]);
     raw.exec('ALTER TABLE chat_threads DROP COLUMN archive_branch');
+    raw.exec('ALTER TABLE chat_threads DROP COLUMN effort');
     migrate(raw);
     expect(s.get('a')).toEqual(row('a'));
   });

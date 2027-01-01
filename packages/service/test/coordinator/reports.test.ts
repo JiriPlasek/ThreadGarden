@@ -523,7 +523,7 @@ describe('message', () => {
     chats.archived.add(ids[0]!);
     await expect(c.message('lead', ids[0]!, 'More')).rejects.toMatchObject({
       code: 'THREADS_STOPPED',
-      message: expect.stringContaining('archived this thread'),
+      message: expect.stringContaining('This thread is archived.'),
     });
     expect(row(0)).toMatchObject({ state: 'ready', messagesLeft: 5 });
     chats.archived.clear();

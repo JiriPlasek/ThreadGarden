@@ -178,6 +178,7 @@ const nestable = () => {
         title: `Plan ${sessionId}`,
         task: 'Do it.',
         agent: 'claude',
+        effort: null,
         permissionMode: 'auto',
         state: 'working',
         branch: `threads/${sessionId}`,

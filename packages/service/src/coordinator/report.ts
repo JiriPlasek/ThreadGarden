@@ -133,7 +133,7 @@ export const followUpMessage = (text: string, agent: ThreadAgent): string => {
 export const hasReportHeader = (text: string): boolean => text.startsWith(HEADER);
 
 /** A thread's first message: the task the owner approved, then where and how to work. */
-export const taskMessage = (item: ThreadPlanItem, branch: string): string => {
+export const taskMessage = (item: Omit<ThreadPlanItem, 'effort'>, branch: string): string => {
   // The coordinator wrote the task, and Claude Code expands file mentions.
   const task = item.agent === 'claude' ? quoteForClaude(item.task) : item.task;
   return [

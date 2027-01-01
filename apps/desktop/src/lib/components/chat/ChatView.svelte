@@ -101,6 +101,7 @@
   import { codexStatus, goalAction, goalNotice } from './codex-controls';
   import CodexCatalog from './CodexCatalog.svelte';
   import ThreadsPanel from './ThreadsPanel.svelte';
+  import ThreadOverview from './ThreadOverview.svelte';
   import ThreadReview from './ThreadReview.svelte';
   import GitBranchIcon from '@lucide/svelte/icons/git-branch';
   import ChatHeader from './ChatHeader.svelte';
@@ -1055,6 +1056,23 @@
   // ── Activity and Files panels ──────────────────────────────────────────
 
   const workspace = $derived(workspaces.of(chatKey(ref)));
+  const coordinatorWorkspace = $derived.by(() => {
+    const key = !isPhone && tabs.coordinatorOf(chatKey(ref));
+    return key ? workspaces.of(key) : undefined;
+  });
+  const hasThreadTabs = $derived(!isPhone && tabs.childrenOf(chatKey(ref)).length > 0);
+  // Notifications, search and layouts saved by an earlier build may only know
+  // the child's id. Fold it under the coordinator when its summary arrives.
+  $effect(() => {
+    const id = parent?.coordinatorId;
+    if (!isPhone && id && !coordinatorWorkspace && tabs.layout.active === chatKey(ref))
+      untrack(() => tabs.openThread(ref, id));
+  });
+  const backToCoordinator = (coordinatorId: string): void => {
+    const target = { machineId: ref.machineId, sessionId: coordinatorId };
+    tabs.openTab(target);
+    workspaces.of(chatKey(target)).activate(CHAT_TAB);
+  };
   // A turn ended: Claude may have committed, so open files' blame is asked again.
   let lastTurnStatus: string | undefined;
   $effect(() => {
@@ -1070,7 +1088,9 @@
    * The chat's own tabs are laid out in groups (editor groups spec §1): on the
    * desktop once anything but the chat is open. The phone shows one tab at a time.
    */
-  const laidOut = $derived(!removed && !isPhone && (grouped || workspace.tabs.length > 1));
+  const laidOut = $derived(
+    !removed && !isPhone && (grouped || workspace.tabs.length > 1 || hasThreadTabs),
+  );
   /** Dragging this chat's own tabs between its groups (they never leave the chat). */
   const drag = new TabDrag({
     canSplit: (id, group, edge) => workspace.layout.canSplit(id, group, edge),
@@ -1188,6 +1208,15 @@
     drawerPanel = null;
     await tick();
     if (inside && which) panelToggle(which)?.focus();
+  };
+
+  const openThread = (id: string): void => {
+    if (overlay && threadsShown) void closeDrawer();
+    const target = { machineId: ref.machineId, sessionId: id };
+    chats.setView(id, 'conversation');
+    if (isPhone) tabs.openTab(target);
+    else tabs.openThread(target, sessionId);
+    workspaces.of(chatKey(target)).activate(CHAT_TAB);
   };
 
   /** Shows the panel (in the other's place), or hides it when it is the one shown. */
@@ -1921,14 +1950,13 @@
     />
   {/if}
   {#if inGroup && supportsChatThreads(entry)}
-    <div class="bg-muted/30 flex shrink-0 items-center gap-2 border-b px-3 py-1.5 text-xs">
-      <GitBranchIcon aria-hidden="true" class="size-3.5 shrink-0" />
-      {#if parent}
+    {#if parent}
+      <div class="bg-muted/30 flex shrink-0 items-center gap-2 border-b px-3 py-1.5 text-xs">
+        <GitBranchIcon aria-hidden="true" class="size-3.5 shrink-0" />
         <button
           type="button"
           class="hover:underline min-w-0 truncate font-medium"
-          onclick={() =>
-            parent && tabs.openTab({ machineId: ref.machineId, sessionId: parent.coordinatorId })}
+          onclick={() => parent && backToCoordinator(parent.coordinatorId)}
         >
           In {parent.title}
         </button>
@@ -1948,32 +1976,30 @@
               onClose={() => (reviewing = false)}
             />{/if}
         {/if}
-      {:else if children}
-        {@const waiting = children.filter((t) => t.state === 'needsYou').length}
-        <button
-          type="button"
-          aria-label="Threads panel"
-          aria-pressed={threadsShown}
-          class="flex shrink-0 gap-2 rounded border bg-background px-2 py-1 font-medium hover:bg-muted aria-pressed:bg-accent"
-          onclick={() => toggleSide('threads')}
+        <span class="text-muted-foreground ml-auto hidden sm:block"
+          >Moving, switching agents and teams are unavailable with threads.</span
         >
-          Threads {children.length || ''}
-          {#if waiting}<span class="text-needs-you-700 dark:text-needs-you-300"
-              >{waiting} need{waiting === 1 ? 's' : ''} you</span
-            >{/if}
-        </button>
-      {/if}
-      <span class="text-muted-foreground ml-auto hidden sm:block"
-        >Moving, switching agents and teams are unavailable with threads.</span
-      >
-    </div>
+      </div>
+    {:else if children}
+      <ThreadOverview
+        items={children}
+        online={!readOnly && entry?.status === 'on'}
+        panelOpen={threadsShown}
+        onToggle={() => toggleSide('threads')}
+        onOpen={openThread}
+      />
+    {/if}
   {/if}
   {#if forkError}
     <div class="bg-destructive/10 text-destructive shrink-0 px-4 py-1 text-xs" role="alert">
       {forkError}
     </div>
   {/if}
-  {#if isPhone && !removed && workspace.tabs.length > 1}
+  {#if coordinatorWorkspace}
+    <!-- The coordinator's row stays available while this conversation uses
+         the child's own header, composer, files and working directory. -->
+    <ChatTabRow workspace={coordinatorWorkspace ?? workspace} panelId={tabPanelId} />
+  {:else if isPhone && !removed && workspace.tabs.length > 1}
     <!-- The phone: one row of every tab, one tab at a time (no groups). -->
     <ChatTabRow {workspace} panelId={tabPanelId} />
   {/if}
@@ -2625,11 +2651,7 @@
           overlay={overlay && !isPhone}
           sheet={isPhone}
           bind:element={drawer}
-          onOpen={(id) => {
-            if (overlay) void closeDrawer();
-            chats.setView(id, 'conversation');
-            tabs.openTab({ machineId: ref.machineId, sessionId: id });
-          }}
+          onOpen={openThread}
           onClose={() => toggleSide('threads')}
         />
       {:else if tasksShown}

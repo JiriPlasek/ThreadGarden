@@ -5,7 +5,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { FAKE_PLUG, FAKE_SWITCH_PASSWORD, FAKE_SWITCH_PORT } from './env';
 import { chatRow, markAllSeen, phoneCall, remoteCall } from './helpers';
 import { createThreadDemo } from './thread-fixture';
-import { RELAY_CLOSE } from '@threadgarden/protocol';
+import { RELAY_CLOSE, type ChatHeaderInfo, type Result } from '@threadgarden/protocol';
 
 /**
  * The phone layout (phone plan, Task 12) at a phone's viewport with touch,
@@ -27,6 +27,10 @@ const chatList = (page: Page): Locator => page.getByRole('region', { name: 'Chat
 const composer = (page: Page): Locator => page.getByRole('textbox', { name: 'Message' });
 const row = (page: Page, sessionId: string): Locator =>
   chatList(page).locator(`[role="option"][data-session-id="${sessionId}"]`);
+const showThreads = (page: Page, sessionId: string): Locator =>
+  row(page, sessionId)
+    .locator('..')
+    .getByRole('button', { name: /^Show threads in / });
 
 /** Opens the app on the places, once the phone mock has paired with Ubuntu. */
 const openPhone = async (page: Page): Promise<void> => {
@@ -158,47 +162,68 @@ test('a permission already waiting on the laptop can be answered on a short scre
 });
 
 test('Needs you and Running list across machines', async ({ page }) => {
-  await openPhone(page);
-  // A permission request on Ubuntu waits for the owner.
-  await openChat(page, 'session-6');
-  await send(page, 'List the files, perm needed');
-  await expect(page.getByRole('group', { name: 'Permission request: Bash' })).toBeVisible();
-  // A background server on Ubuntu keeps running.
-  await page.getByRole('button', { name: 'Back to chats' }).tap();
-  await row(page, 'session-7').tap();
-  await send(page, 'Start the dev server');
-  await expect(page.getByText('npm run dev').first()).toBeVisible();
+  // Use fresh chats so a retry never resumes an earlier permission prompt
+  // or gets the warning about a recently changed transcript.
+  const request = crypto.randomUUID();
+  const server = crypto.randomUUID();
+  const sessionIds = [request, server];
+  try {
+    for (const sessionId of sessionIds)
+      await remoteCall('chat.create', { sessionId, cwd: '/home/owner/tg-cli', text: 'Hello' });
+    await markAllSeen(remoteCall);
+    await openPhone(page);
+    // A permission request on Ubuntu waits for the owner.
+    await openChat(page, request);
+    await send(page, 'List the files, perm needed');
+    await expect(page.getByRole('group', { name: 'Permission request: Bash' })).toBeVisible();
+    // A background server on Ubuntu keeps running.
+    await page.getByRole('button', { name: 'Back to chats' }).tap();
+    await row(page, server).tap();
+    await send(page, 'Start the dev server');
+    await expect(page.getByText('npm run dev').first()).toBeVisible();
+    // The tool appears mid-turn. Leaving now can make the final reply unread,
+    // which legitimately puts the server in both Running and Needs you.
+    await expect
+      .poll(async () => {
+        const { items } = await remoteCall<Result<'sessions.summaries'>>('sessions.summaries', {
+          sessionIds: [server],
+        });
+        return items[0];
+      })
+      .toMatchObject({ status: 'idle', runningTasks: 1, unread: false });
 
-  await page.goBack();
-  await page.goBack();
-  // Counted on the places (earlier specs may leave other requests waiting on Ubuntu).
-  await expect(places(page).locator('[title="Waiting for you"]')).toHaveText(/^[1-9]\d*$/);
-  await places(page)
-    .getByRole('button', { name: /Needs you/ })
-    .tap();
-  await expect(row(page, 'session-6')).toBeVisible();
-  await expect(row(page, 'session-7')).toHaveCount(0);
-  await page.goBack();
-  await places(page)
-    .getByRole('button', { name: /Running/ })
-    .tap();
-  await expect(row(page, 'session-7')).toBeVisible();
+    await page.goBack();
+    await page.goBack();
+    // Counted on the places (earlier specs may leave other requests waiting on Ubuntu).
+    await expect(places(page).locator('[title="Waiting for you"]')).toHaveText(/^[1-9]\d*$/);
+    await places(page)
+      .getByRole('button', { name: /Needs you/ })
+      .tap();
+    await expect(row(page, request)).toBeVisible();
+    await expect(row(page, server)).toHaveCount(0);
+    await page.goBack();
+    await places(page)
+      .getByRole('button', { name: /Running/ })
+      .tap();
+    await expect(row(page, server)).toBeVisible();
 
-  // Answer the request from the list, by touch.
-  await page.goBack();
-  await places(page)
-    .getByRole('button', { name: /Needs you/ })
-    .tap();
-  await row(page, 'session-6').tap();
-  await page
-    .getByRole('group', { name: 'Permission request: Bash' })
-    .getByRole('button', { name: 'Allow', exact: true })
-    .tap();
-  await expect(
-    page.getByText('There are three entries: README.md, package.json and src.'),
-  ).toBeVisible();
-  // The server goes, so the chats after this one start quiet.
-  await remoteCall('chat.end', { sessionId: 'session-7' });
+    // Answer the request from the list, by touch.
+    await page.goBack();
+    await places(page)
+      .getByRole('button', { name: /Needs you/ })
+      .tap();
+    await row(page, request).tap();
+    await page
+      .getByRole('group', { name: 'Permission request: Bash' })
+      .getByRole('button', { name: 'Allow', exact: true })
+      .tap();
+    await expect(
+      page.getByText('There are three entries: README.md, package.json and src.'),
+    ).toBeVisible();
+  } finally {
+    await Promise.all(sessionIds.map((sessionId) => remoteCall('chat.end', { sessionId })));
+    await remoteCall('chat.setBucket', { sessionIds, bucket: 'archived' });
+  }
 });
 
 test('search finds a chat on a machine', async ({ page }) => {
@@ -1103,6 +1128,47 @@ const openThreadPlan = async (page: Page, sessionId: string): Promise<Locator> =
   return card;
 };
 
+test('automatic threads granted by phone can be revoked from the paired desktop', async ({
+  page,
+}) => {
+  const demo = await createThreadDemo(remoteCall, 'Hello');
+  const { sessionId } = demo;
+  try {
+    await page.setViewportSize({ width: 360, height: 780 });
+    await openPhone(page);
+    await places(page)
+      .getByRole('button', { name: /^Active/ })
+      .tap();
+    await (await chatRow(page, sessionId)).tap();
+    await page.getByRole('button', { name: 'Chat state', exact: true }).tap();
+    await page.getByRole('menuitem', { name: 'Allow automatic threads…' }).tap();
+    const grant = page.getByRole('alertdialog');
+    await grant.getByLabel('Codex effort').selectOption('high');
+    expect(await grant.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await grant.getByRole('button', { name: 'Allow automatic threads' }).tap();
+    const off = page.getByRole('button', { name: 'Turn off automatic threads' });
+    await expect(off).toBeInViewport();
+    await remoteCall('chat.send', { sessionId, text: 'Thread demo' });
+    await expect
+      .poll(async () => (await demo.list()).map((t) => t.state))
+      .toEqual(['ready', 'needsYou', 'queued']);
+    expect((await demo.list())[1]?.effort).toBe('high');
+    await expect(page.getByRole('group', { name: 'Thread plan' })).toHaveCount(0);
+    const { header } = await remoteCall<{ header: ChatHeaderInfo }>('chat.open', {
+      sessionId,
+      tail: 1,
+    });
+    await remoteCall('chatThreads.setAutoStart', {
+      sessionId,
+      enabled: false,
+      revision: header.threadStart!.revision,
+    });
+    await expect(off).toHaveCount(0);
+  } finally {
+    await demo.cleanup();
+  }
+});
+
 test('coordinator threads open by touch, with Back through review, a child and the original search', async ({
   page,
 }) => {
@@ -1115,6 +1181,8 @@ test('coordinator threads open by touch, with Back through review, a child and t
       'auto',
     );
     const { requestId } = await demo.pending();
+    await card.getByLabel('Effort for thread 2').selectOption('high');
+    expect(await card.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     await card.getByRole('button', { name: 'Start 3 threads' }).tap();
     await expect(card).toBeHidden();
     // A second device still displaying the same request cannot undo the decision.
@@ -1124,6 +1192,10 @@ test('coordinator threads open by touch, with Back through review, a child and t
     await expect
       .poll(async () => (await demo.list()).map((t) => t.state))
       .toEqual(['ready', 'needsYou', 'queued']);
+    expect((await demo.list())[1]?.effort).toBe('high');
+    await expect(page.getByRole('region', { name: 'Thread overview' })).toContainText(
+      '1 needs you',
+    );
     const panel = page.getByRole('button', { name: 'Threads panel' });
     await panel.tap();
     const sheet = page.getByRole('dialog', { name: 'Threads', exact: true });
@@ -1143,7 +1215,7 @@ test('coordinator threads open by touch, with Back through review, a child and t
     const search = list.getByRole('searchbox', { name: 'Search chats' });
     await search.fill('Check parser');
     await expect(row(page, sessionId)).toBeVisible();
-    await list.getByRole('button', { name: /^Show threads in / }).tap();
+    await showThreads(page, sessionId).tap();
     const group = page.locator('[data-threads-panel]');
     const docs = group.getByRole('listitem').filter({ hasText: 'Review docs' });
     const child = group.getByRole('listitem').filter({ hasText: 'Check parser' });
@@ -1249,9 +1321,7 @@ test('Back works in a thread group after the paired machine disconnects', async 
       .poll(async () => (await demo.list()).map((t) => t.state))
       .toEqual(['ready', 'needsYou', 'queued']);
     await page.getByRole('button', { name: 'Back to chats' }).tap();
-    await chatList(page)
-      .getByRole('button', { name: /^Show threads in / })
-      .tap();
+    await showThreads(page, demo.sessionId).tap();
     await expect(page.getByRole('button', { name: 'Answer' })).toBeVisible();
     await disconnect!();
     await expect(

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { CHAT_THREADS_CAPABILITY, type ChatThread } from '@threadgarden/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import { renderChat, SID } from '../files/chat-harness';
-import { summary } from '../layout/harness';
+import { here, summary } from '../layout/harness';
 import { RpcFail } from '../service/fake-ws';
 import { user } from './fixtures';
 
@@ -15,6 +15,7 @@ const ready: ChatThread = {
   sessionId: 'child',
   coordinatorId: SID,
   agent: 'claude',
+  effort: 'high',
   title: 'First task',
   state: 'ready',
   branch: 'threads/one',
@@ -24,6 +25,7 @@ const ready: ChatThread = {
 };
 const queued: ChatThread = {
   ...ready,
+  effort: undefined,
   state: 'queued',
   title: 'Later',
   sessionId: 'queued',
@@ -51,11 +53,78 @@ const start = async () => {
 };
 
 describe('Threads in a desktop chat', () => {
+  it('tracks all tasks in the coordinator without opening the panel or any child', async () => {
+    const { app, server } = await renderChat({ capabilities });
+    expect(screen.queryByRole('region', { name: 'Thread overview' })).toBeNull();
+    const working: ChatThread = {
+      ...ready,
+      sessionId: 'codex-task',
+      title: 'Run tests',
+      agent: 'codex',
+      state: 'working',
+      hasChat: true,
+    };
+    const waiting: ChatThread = {
+      ...ready,
+      sessionId: 'ask',
+      title: 'Update docs',
+      state: 'needsYou',
+      hasChat: true,
+    };
+    const changed = (threads: ChatThread[]) => {
+      server.handlers['sessions.summaries'] = () => ({ items: [summary(SID, { threads })] });
+      server.push('sessions.changed', { sessionIds: [SID, working.sessionId] });
+    };
+    changed([ready, working, waiting, queued]);
+    const overview = within(await screen.findByRole('region', { name: 'Thread overview' }));
+    expect(overview.getByRole('status').textContent).toContain(
+      '1 needs you · 1 working · 1 ready · 1 queued',
+    );
+    expect(overview.getByRole('button', { name: 'Codex Run tests Working' })).toBeTruthy();
+    expect(overview.getByRole('button', { name: 'Claude Update docs Needs you' })).toBeTruthy();
+    expect(
+      overview.getByRole('button', { name: 'Claude Later Queued' }).hasAttribute('disabled'),
+    ).toBe(true);
+    changed([{ ...ready, state: 'done' }, { ...working, state: 'failed' }, waiting, queued]);
+    await overview.findByRole('button', { name: 'Codex Run tests Failed' });
+    expect(overview.getByRole('status').textContent).toContain(
+      '1 needs you · 1 queued · 1 done · 1 failed',
+    );
+    expect(server.calls('chatThreads.list')).toHaveLength(0);
+    expect(server.calls('chat.open')).toHaveLength(1);
+    expect(server.calls('chatThreads.reviewed')).toHaveLength(0);
+
+    const target = app.workspaces.of(here('ask'));
+    const file = target.open({ kind: 'file', path: 'report.md' });
+    app.chats.setView('ask', 'timeline');
+    await fireEvent.click(overview.getByRole('button', { name: 'Claude Update docs Needs you' }));
+    expect(app.tabs.active).toBe(here('ask'));
+    expect(app.chats.viewOf('ask')).toBe('conversation');
+    expect(target.active).toBe('chat');
+    expect(target.tabs.map((tab) => tab.id)).toContain(file);
+  });
+
+  it('hides live counts when offline and restores them on reconnect', async () => {
+    const { app } = await renderChat({ capabilities });
+    app.chats.get(SID)!.summary = summary(SID, { threads: [{ ...ready, state: 'working' }] });
+    const overview = within(await screen.findByRole('region', { name: 'Thread overview' }));
+    await overview.findByText('1 working');
+    app.machines.local!.status = 'unreachable';
+    await overview.findByText('Reconnect for live thread status.');
+    expect(overview.queryByText('1 working')).toBeNull();
+    expect(overview.queryByText('First task')).toBeNull();
+    app.machines.local!.status = 'on';
+    await overview.findByText('1 working');
+  });
+
   it('distinguishes queued tasks without a chat and confirms before stopping the group', async () => {
     const { mouse, server, panel, workspace } = await start();
     expect(workspace.panel).toBe('threads');
     expect(server.calls('chatThreads.list')[0]?.params).toEqual({ sessionId: SID });
     expect(panel.getByText('Ready for review · 1')).toBeTruthy();
+    expect(within(panel.getByText('Renamed task').closest('li')!).getByText('Claude')).toBeTruthy();
+    expect(panel.getByText(/Initial effort high/)).toBeTruthy();
+    expect(screen.queryByText('First task')).toBeNull();
     expect(panel.getByText('Queued · 1')).toBeTruthy();
     const row = within(panel.getByText('Later').closest('li')!);
     expect(row.queryByRole('button', { name: 'Open' })).toBeNull();

@@ -104,6 +104,20 @@ SHA256SUMS...`, 5007 ms against a 5000 ms limit, in `check (windows-latest)`.
 - **Status:** open; the twin run passed.
 - **Do:** rerun the failed job.
 
+## Phone tests on macOS in PR #251
+
+Two timing issues in `phone.spec.ts` were fixed in PR #251.
+
+- In run `53183631380`, two thread navigation tests found both their own
+  “Show threads” button and one for the previous coordinator. Stopping a
+  thread can leave it winding down, so the service skipped the archive.
+  The fixture now checks the archive result and each test targets its own row.
+- In run `53187384664`, “Needs you and Running list across machines” left
+  session-7 as soon as the dev server command appeared. The final reply then
+  arrived unread, correctly putting the chat in both lists. The test now waits
+  for the server to be running with the reply seen. Each attempt uses fresh
+  chats to avoid inheriting a permission request or a warning on resume.
+
 ## e2e: phone list row after Back
 
 - **Test and job:** `phone.spec.ts` "a chat opens from a machine, and back

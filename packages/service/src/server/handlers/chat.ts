@@ -37,6 +37,7 @@ import type {
   Params,
   PromptSuggestion,
   QueuedMessage,
+  ThreadAgent,
 } from '@threadgarden/protocol';
 import {
   CONTINUATION_ERRORS,
@@ -44,6 +45,7 @@ import {
   withoutTeamInstructions,
   MOVE_ERRORS,
   PERMISSION_MODES,
+  ThreadEffortSchema,
   TITLE_ERRORS,
 } from '@threadgarden/protocol';
 import {
@@ -434,6 +436,8 @@ const choosesMode = (
 };
 
 export type ChatHandlers = {
+  /** Threads start on the agent's default model, regardless of the coordinator's model. */
+  threadEfforts: (sessionId: string, agent: ThreadAgent) => Promise<string[]>;
   teamRunning: (id: string) => boolean;
   switchAgent: (p: {
     sessionId: string;
@@ -453,6 +457,7 @@ export type ChatHandlers = {
     text: string;
     title: string;
     permissionMode: ChatPermissionMode;
+    effort?: string;
   }) => Promise<void>;
   /** What `chat.send` does (scheduled sends go out through it). */
   send: (p: {
@@ -1524,7 +1529,11 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     host.create(
       p.cwd,
       { text: p.text, automatic: true },
-      { permissionMode: p.permissionMode, ...(codex ? { model: 'codex:default' } : {}) },
+      {
+        permissionMode: p.permissionMode,
+        ...(codex ? { model: 'codex:default' } : {}),
+        ...(p.effort === undefined ? {} : { effort: effort(p.effort, codex) }),
+      },
       p.sessionId,
     );
     // As one the user typed: no name made from the task replaces it.
@@ -2170,6 +2179,45 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     return deps.yapSave(p);
   });
 
+  const threadEfforts: ChatHandlers['threadEfforts'] = async (sessionId, agent) => {
+    const codex = agent === 'codex';
+    const own = host.get(sessionId);
+    // A Claude chat can also offer Codex and vice versa. Don't start a Claude
+    // chat for discovery. Reuse its last catalog as the new-chat picker does.
+    const source =
+      isCodexSession(sessionId) === codex
+        ? own
+        : codex
+          ? undefined
+          : liveFor(undefined, own?.cwd, true);
+    let rows: Model[] | undefined = codex ? undefined : lastModels;
+    const lookup = async () => {
+      if (source?.live) {
+        const models = await source.supportedModels();
+        rows = codex ? models.map(toModel) : claudeModels(models);
+      } else if (codex && adapter.models) {
+        rows = (await adapter.models()).map(toModel);
+      }
+    };
+    // An unresponsive catalog must not keep an otherwise valid plan waiting.
+    try {
+      await within(lookup(), 3_000);
+    } catch (error) {
+      deps.onError(error, 'thread effort levels');
+    }
+    const model = rows?.find((m) => m.isDefault) ?? rows?.[0];
+    const levels = model?.supportedEffortLevels;
+    if (!Array.isArray(levels)) return [];
+    return [
+      ...new Set(
+        levels.filter(
+          (level) =>
+            ThreadEffortSchema.safeParse(level).success && (codex || EFFORT_LEVELS.includes(level)),
+        ),
+      ),
+    ];
+  };
+
   router.register('chat.models', async (p) => {
     const s =
       liveFor(p.sessionId, p.cwd) ?? liveFor(undefined, host.list().find((c) => c.live)?.cwd);
@@ -2199,6 +2247,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
 
   return {
     switchAgent,
+    threadEfforts,
     teamRunning: (id) => teams.status(id).running,
     // At service start a chat cut off before it was indexed is known from the live list only.
     folderOf: (id) => knownCwd(id) ?? db.listLive().find((c) => c.sessionId === id)?.cwd,

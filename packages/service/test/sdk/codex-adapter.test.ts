@@ -3608,7 +3608,10 @@ it("takes the provider from Codex's configuration when the chat has none recorde
 });
 
 describe('Codex native thread tools', () => {
-  const PLAN = { threads: [{ title: 'API', task: 'Build it.', agent: 'codex' }] };
+  const PLAN = {
+    threads: [{ title: 'API', task: 'Build it.', agent: 'codex', effort: 'minimal' }],
+  };
+  const effortLevels = { codex: ['minimal'] };
   const ARGS: Record<(typeof THREAD_TOOLS)[number], Rec> = {
     propose_threads: PLAN,
     list_threads: {},
@@ -3616,6 +3619,7 @@ describe('Codex native thread tools', () => {
     message_thread: { id: 't1', text: 'Hi' },
     commit_thread: { id: 't1', message: 'Hi' },
     stop_thread: { id: 't1' },
+    archive_thread: { id: 't1' },
   };
   const PROCESS_NAMES = [
     'threadgarden_list_processes',
@@ -3631,7 +3635,9 @@ describe('Codex native thread tools', () => {
     const threads: TgThreads = {
       offered: () => !state.off,
       refusal: () => (state.off ? THREADS_OFF : undefined),
+      levels: async () => effortLevels,
       propose: async (items) => ({
+        effortLevels,
         threads: items,
         permissionMode: 'auto',
         uncommitted: false,
@@ -3658,6 +3664,7 @@ describe('Codex native thread tools', () => {
       message: async () => {},
       commit: async () => true,
       stop: async () => {},
+      archive: async () => {},
     };
     return { state, threads };
   };
@@ -3731,7 +3738,7 @@ describe('Codex native thread tools', () => {
     return { session, c: h.connections.at(-1)! };
   };
 
-  it('gives a new chat the process tools and the six thread tools, with their instructions', async () => {
+  it('gives a new chat the process tools and the thread tools, with their instructions', async () => {
     const { c } = await chat();
     const start = request(c, 'thread/start');
     expect(names(start)).toEqual([...PROCESS_NAMES, ...THREAD_NAMES]);
@@ -3761,7 +3768,10 @@ describe('Codex native thread tools', () => {
           items: {
             required: ['title', 'task', 'agent'],
             additionalProperties: false,
-            properties: { agent: { type: 'string', enum: ['claude', 'codex'] } },
+            properties: {
+              agent: { type: 'string', enum: ['claude', 'codex'] },
+              effort: { type: 'string' },
+            },
           },
         },
       },
@@ -3801,6 +3811,7 @@ describe('Codex native thread tools', () => {
 
     const on = await reopen(h, session.sessionId, tools(threads));
     const resume = request(on.c, 'thread/resume');
+    expect(on.session.header.threadStart?.mode).toBe('ask');
     expect(resume).not.toHaveProperty('dynamicTools');
     expect(resume.developerInstructions).toContain(`\n\n${THREAD_INSTRUCTIONS}`);
     on.session.end();
@@ -3808,6 +3819,7 @@ describe('Codex native thread tools', () => {
 
     state.off = true;
     const off = await reopen(h, session.sessionId, tools(threads));
+    expect(off.session.header.threadStart?.mode).toBe('off');
     expect(request(off.c, 'thread/resume').developerInstructions).not.toContain(
       THREAD_INSTRUCTIONS,
     );
@@ -3830,15 +3842,41 @@ describe('Codex native thread tools', () => {
 
   it('never tells an older chat, which has no such tools, about threads', async () => {
     const h = harness();
-    const { c } = await reopen(h, saved(h, {}), tools(fakeThreads().threads));
+    const { c, session } = await reopen(h, saved(h, {}), tools(fakeThreads().threads));
     expect(request(c, 'thread/resume')).not.toHaveProperty('dynamicTools');
     expect(request(c, 'thread/resume').developerInstructions).not.toContain(THREAD_INSTRUCTIONS);
+    expect(session.header.threadStart?.mode).toBeUndefined();
+    call(c, 1, 'list_threads');
+    expect(await reply(c, 1)).toMatchObject({ success: false });
   });
 
-  it('works in a read-only chat with preserved permissions, for all six tools', async () => {
+  it('keeps the original tool instructions and approval flow on an older coordinator', async () => {
     const h = harness();
     const { threads, state } = fakeThreads();
-    const id = saved(h, { preservePermissions: true, threadTools: true });
+    const id = saved(h, { threadTools: true });
+    const { c, session } = await reopen(h, id, tools(threads));
+    const resume = request(c, 'thread/resume');
+    expect(resume.developerInstructions).toContain('list_threads for the current permission');
+    expect(resume.developerInstructions).not.toContain('archive_thread');
+    expect(resume.developerInstructions).not.toContain('high effort for everyone');
+    call(c, 1, 'list_threads');
+    expect((await reply(c, 1)).text).not.toContain('Codex effort:');
+    call(c, 2, 'archive_thread');
+    call(c, 3, 'propose_threads');
+    expect((await reply(c, 2)).success).toBe(false);
+    expect((await reply(c, 3)).success).toBe(false);
+    expect(session.pendingRequests()).toEqual([]);
+    const task = { title: 'API', task: 'Build it.', agent: 'codex' };
+    call(c, 4, 'propose_threads', { arguments: { threads: [task] } });
+    session.respond((await asked(session)).requestId, { decision: 'allow' });
+    expect((await reply(c, 4)).success).toBe(true);
+    expect(state.started).toEqual([{ threads: [task], permissionMode: 'auto' }]);
+  });
+
+  it('works in a read-only chat with preserved permissions, for all thread tools', async () => {
+    const h = harness();
+    const { threads, state } = fakeThreads();
+    const id = saved(h, { preservePermissions: true, threadTools: true, threadToolsVersion: 2 });
     const { c, session } = await reopen(h, id, tools(threads));
     for (const [i, name] of THREAD_TOOLS.entries()) {
       call(c, i + 1, name);
@@ -3847,7 +3885,7 @@ describe('Codex native thread tools', () => {
       }
       expect(await reply(c, i + 1)).toMatchObject({ success: true });
     }
-    expect(state.started).toHaveLength(1);
+    expect(state.started).toEqual([{ ...PLAN, permissionMode: 'auto' }]);
   });
 
   it("refuses calls outside the chat's active turn, and namespaced ones", async () => {

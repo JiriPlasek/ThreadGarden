@@ -53,6 +53,7 @@ import {
   callThreadTool,
   CODEX_THREAD_TOOLS,
   codexThreadTool,
+  ORIGINAL_THREAD_INSTRUCTIONS,
   THREAD_INSTRUCTIONS,
 } from '../chat/thread-tools.js';
 
@@ -185,6 +186,7 @@ const atMost = async (p: Promise<unknown>, ms: number): Promise<void> => {
 };
 
 export class CodexSession implements AgentSession {
+  readonly hasThreadTools: boolean;
   readonly messages = new MessageQueue();
   private client: CodexConnection;
   private readonly skills: CodexSkills;
@@ -304,6 +306,9 @@ export class CodexSession implements AgentSession {
     switchedModel = false,
   ) {
     if (!record.preservePermissions) codexPermissions(record.permissionMode);
+    // Dynamic tools are fixed at thread/start. A resume cannot add tools the chat never had.
+    this.hasThreadTools =
+      !!options.threadgarden?.threads && (!record.threadId || record.threadTools === true);
     this.client = connect(
       options.env,
       (message) => this.onMessage(message),
@@ -329,12 +334,15 @@ export class CodexSession implements AgentSession {
       ...(processTools ? CODEX_PROCESS_TOOLS : []),
       ...(threads ? CODEX_THREAD_TOOLS : []),
     ];
-    const hasThreadTools = starting ? !!threads : this.record.threadTools;
+    const threadInstructions =
+      starting || this.record.threadToolsVersion === 2
+        ? THREAD_INSTRUCTIONS
+        : ORIGINAL_THREAD_INSTRUCTIONS;
     const instructions = [
       developer,
       ...(processTools ? [PROCESS_INSTRUCTIONS] : []),
-      ...(hasThreadTools && threads && threads.refusal() === undefined
-        ? [THREAD_INSTRUCTIONS]
+      ...(this.hasThreadTools && threads && threads.refusal() === undefined
+        ? [threadInstructions]
         : []),
     ].join('\n\n');
     // Codex refuses a thread its old process still writes ("already has an active writer").
@@ -362,7 +370,10 @@ export class CodexSession implements AgentSession {
     );
     this.record.threadId = str(rec(result.thread).id);
     if (!this.record.threadId) throw new Error('Codex returned no thread id');
-    if (starting && threads) this.record.threadTools = true;
+    if (starting && threads) {
+      this.record.threadTools = true;
+      this.record.threadToolsVersion = 2;
+    }
     if (/^[0-9a-f-]{36}$/.test(this.record.threadId)) this.record.native = true;
     this.record.nativePath = str(rec(result.thread).path) || this.record.nativePath;
     this.record.historyMode = str(rec(result.thread).historyMode) || this.record.historyMode;
@@ -1947,8 +1958,14 @@ export class CodexSession implements AgentSession {
         const no = (text: string) => ({ isError: true, content: [{ text }] });
         // Thread tools run in read-only chats too: they change no file in this chat's folder.
         const result =
-          own && threadTool
-            ? await callThreadTool(own, threadTool, p.arguments, controller.signal)
+          own && threadTool && this.hasThreadTools
+            ? await callThreadTool(
+                own,
+                threadTool,
+                p.arguments,
+                controller.signal,
+                this.record.threadToolsVersion ?? 1,
+              )
             : own && processTool
               ? read || writable
                 ? await callProcessTool(own, processTool, p.arguments, controller.signal)

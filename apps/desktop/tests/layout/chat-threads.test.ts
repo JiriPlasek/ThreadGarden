@@ -69,7 +69,11 @@ describe('nested chat list', () => {
     expect(app.tabs.open).toEqual([]);
     await userEvent.keyboard('{ArrowUp}{Enter}');
     expect(app.tabs.active).toBe(here('one'));
-    expect(server.calls('sessions.summaries')).toHaveLength(0);
+    // The coordinator owns the top-level tab. Only its background summary is needed.
+    expect(app.tabs.layout.tabs).toEqual([{ id: here('parent') }]);
+    expect(server.calls('sessions.summaries').map((c) => c.params)).toEqual([
+      { sessionIds: ['parent'] },
+    ]);
     await userEvent.click(arrow(true));
     expect(list().getAttribute('aria-activedescendant')).toBe('chat-row-parent');
     expect(app.tabs.active).toBe(here('one'));

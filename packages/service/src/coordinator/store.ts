@@ -14,6 +14,8 @@ export type ThreadRow = {
   title: string;
   task: string;
   agent: ThreadAgent;
+  /** The approved starting effort, or the provider's default. */
+  effort: string | null;
   permissionMode: ChatPermissionMode;
   state: ChatThreadState;
   branch: string;
@@ -43,6 +45,7 @@ const COLUMNS: Record<keyof ThreadRow, string> = {
   title: 'title',
   task: 'task',
   agent: 'agent',
+  effort: 'effort',
   permissionMode: 'permission_mode',
   state: 'state',
   branch: 'branch',
@@ -107,6 +110,17 @@ export class ThreadStore {
       .prepare(`${SELECT} WHERE coordinator_id = ? ORDER BY position`)
       .all(coordinatorId)
       .map(toRow);
+  }
+
+  /** Read the whole plan's archive markers at once, independently of folder removal. */
+  archivedOf(coordinatorId: string): Set<string> {
+    const rows = this.raw
+      .prepare(
+        `SELECT t.session_id FROM chat_threads t JOIN chat_buckets b ON b.session_id = t.session_id
+         WHERE t.coordinator_id = ? AND b.bucket = 'archived'`,
+      )
+      .all(coordinatorId);
+    return new Set(rows.map((row) => row.session_id as string));
   }
 
   /** Whether there is any thread at all. */

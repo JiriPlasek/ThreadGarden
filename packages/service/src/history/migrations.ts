@@ -93,6 +93,7 @@ const THREAD_TABLES = `
     title TEXT NOT NULL,
     task TEXT NOT NULL,
     agent TEXT NOT NULL,
+    effort TEXT,
     permission_mode TEXT NOT NULL,
     state TEXT NOT NULL,
     branch TEXT NOT NULL,
@@ -123,6 +124,17 @@ const THREAD_TABLES = `
   CREATE INDEX IF NOT EXISTS chat_thread_reports_coordinator
     ON chat_thread_reports (coordinator_id, id);
 `;
+
+/** An old thread keeps the default effort, including when it is still queued. */
+const ensureThreadColumns = (db: DatabaseSync): void => {
+  const columns = db.prepare("PRAGMA table_info('chat_threads')").all();
+  // Another build may have counted the step that creates the table (see `ensured`).
+  if (!columns.length) return;
+  if (!columns.some((c) => c.name === 'archive_branch'))
+    db.exec('ALTER TABLE chat_threads ADD COLUMN archive_branch TEXT');
+  if (!columns.some((c) => c.name === 'effort'))
+    db.exec('ALTER TABLE chat_threads ADD COLUMN effort TEXT');
+};
 
 const EXTERNAL_ARCHIVES = `
   CREATE TABLE IF NOT EXISTS external_archives (
@@ -774,6 +786,7 @@ const steps: (string | ((db: DatabaseSync) => void))[] = [
   MACHINE_HISTORY,
   // Coordinator threads (see `ensured`).
   THREAD_TABLES,
+  ensureThreadColumns,
 ];
 
 /**
@@ -821,10 +834,7 @@ export const migrate = (db: DatabaseSync, upTo = steps.length): void => {
   }
   if (upTo >= steps.length) {
     for (const sql of ensured) db.exec(sql);
-    // The first service with threads did not record the branch cleanup outcome.
-    const columns = db.prepare("PRAGMA table_info('chat_threads')").all();
-    if (!columns.some((c) => c.name === 'archive_branch'))
-      db.exec('ALTER TABLE chat_threads ADD COLUMN archive_branch TEXT');
+    ensureThreadColumns(db);
   }
 };
 

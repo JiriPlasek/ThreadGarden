@@ -19,7 +19,12 @@ import {
   SettingsPatchSchema,
   SettingsSchema,
 } from './chat.js';
-import { ChatThreadDiffSchema, ChatThreadSchema } from './chat-threads.js';
+import {
+  ChatThreadDiffSchema,
+  ChatThreadSchema,
+  ThreadEffortsSchema,
+  ThreadEffortLevelsSchema,
+} from './chat-threads.js';
 import { ChatItemsEventSchema, ChatStatusEventSchema, ChatTasksEventSchema } from './events.js';
 import {
   ChatItemSchema,
@@ -1328,6 +1333,17 @@ export const methods = {
   // Behind the `chat-threads` capability. Errors: `CHAT_THREADS_ERRORS`.
   /** A coordinator's threads, in plan order. */
   'chatThreads.list': def(sessionIdOnly, z.object({ items: z.array(ChatThreadSchema) })),
+  /** Available with header.threadStart, on the coordinator's own machine. */
+  'chatThreads.effortLevels': def(sessionIdOnly, ThreadEffortLevelsSchema),
+  /** Owner opt-in for this live coordinator only. */
+  'chatThreads.setAutoStart': def(
+    sessionIdOnly.extend({
+      revision: z.string().min(1),
+      enabled: z.boolean(),
+      efforts: ThreadEffortsSchema.optional(),
+    }),
+    empty,
+  ),
   /** Stops one thread; `sessionId` is the thread's. */
   'chatThreads.stop': def(sessionIdOnly, empty),
   /** Stops all of a coordinator's threads; `sessionId` is the coordinator's. */

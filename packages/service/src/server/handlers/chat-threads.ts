@@ -21,6 +21,11 @@ export const registerChatThreadHandlers = (router: Router, threads: ThreadWiring
   router.register('chatThreads.list', async (p) => ({
     items: threads.coordinator.list(p.sessionId),
   }));
+  router.register('chatThreads.effortLevels', ({ sessionId }) => threads.effortLevels(sessionId));
+  router.register('chatThreads.setAutoStart', async (p) => {
+    threads.setAutoStart(p);
+    return {};
+  });
   router.register('chatThreads.stop', (p) => stopping(threads.stop(p.sessionId)));
   router.register('chatThreads.stopAll', (p) => stopping(threads.stopAll(p.sessionId)));
   router.register('chatThreads.reviewed', async (p) => {

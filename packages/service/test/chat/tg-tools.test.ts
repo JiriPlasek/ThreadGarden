@@ -276,6 +276,7 @@ describe('threadgarden tools: server and prompt', () => {
       'mcp__threadgarden_app__message_thread',
       'mcp__threadgarden_app__commit_thread',
       'mcp__threadgarden_app__stop_thread',
+      'mcp__threadgarden_app__archive_thread',
     ]);
     // Only the ones that change nothing run without asking.
     expect(TG_READ_TOOLS).toEqual([

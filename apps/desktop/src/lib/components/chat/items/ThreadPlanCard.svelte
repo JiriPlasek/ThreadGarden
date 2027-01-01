@@ -20,7 +20,12 @@
   const editable = $derived(actions.requests?.canApproveThreads === true);
   // Only keep choices. Always take title and task verbatim from the current proposal.
   const fresh = () => ({
-    choices: proposal?.threads.map(({ agent }) => ({ selected: true, agent })) ?? [],
+    choices:
+      proposal?.threads.map(({ agent, effort }) => ({
+        selected: true,
+        agent,
+        effort: effort && proposal?.effortLevels?.[agent]?.includes(effort) ? effort : '',
+      })) ?? [],
     mode: 'auto' as ThreadPlan['permissionMode'],
     feedbackOpen: false,
     feedback: '',
@@ -34,10 +39,16 @@
   );
   const own = $state(kept ? null : fresh());
   const draft = (kept ?? own)!;
+  const resetBypass = () => {
+    if (draft.mode === 'bypassPermissions') draft.mode = 'auto';
+  };
   const threads = $derived(
-    proposal?.threads.flatMap((row, i) => {
+    proposal?.threads.flatMap(({ title, task }, i) => {
       const choice = draft.choices[i];
-      return choice?.selected ? [{ ...row, agent: choice.agent }] : [];
+      if (!choice?.selected) return [];
+      const { agent, effort } = choice;
+      const offered = proposal?.effortLevels?.[agent];
+      return [{ title, task, agent, ...(effort && offered?.includes(effort) ? { effort } : {}) }];
     }) ?? [],
   );
   const valid = $derived(
@@ -126,34 +137,54 @@
           {@const choice = draft.choices[i]}
           <li class="p-2">
             {#if choice}
+              {@const levels = proposal.effortLevels?.[choice.agent] ?? []}
+              {@const disabled = !editable || busy || !choice.selected}
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <label class="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium">
+                <label class="flex min-w-0 flex-[1_1_10rem] items-center gap-2 text-sm font-medium">
                   <input
                     type="checkbox"
                     data-autofocus={i === 0 || undefined}
                     disabled={!editable || busy}
                     bind:checked={choice.selected}
-                    onchange={() => {
-                      if (draft.mode === 'bypassPermissions') draft.mode = 'auto';
-                    }}
+                    onchange={resetBypass}
                   />
                   <span class="min-w-0 [overflow-wrap:anywhere]">{row.title}</span>
                 </label>
-                <select
-                  aria-label="Agent for thread {i + 1}"
-                  class={control}
-                  disabled={!editable || busy || !choice.selected}
-                  bind:value={choice.agent}
-                  onchange={() => {
-                    if (draft.mode === 'bypassPermissions') draft.mode = 'auto';
-                  }}
-                >
-                  {#each ThreadAgentSchema.options as agent (agent)}
-                    <option value={agent} disabled={proposal.unavailable[agent] !== undefined}
-                      >{agentNameOf(agent)}</option
+                <div class="flex min-w-0 flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Agent for thread {i + 1}"
+                    class="{control} max-w-full pointer-coarse:min-h-11"
+                    {disabled}
+                    bind:value={choice.agent}
+                    onchange={() => {
+                      choice.effort = '';
+                      resetBypass();
+                    }}
+                  >
+                    {#each ThreadAgentSchema.options as agent (agent)}
+                      <option value={agent} disabled={proposal.unavailable[agent] !== undefined}
+                        >{agentNameOf(agent)}</option
+                      >
+                    {/each}
+                  </select>
+                  {#if levels.length}
+                    <select
+                      aria-label="Effort for thread {i + 1}"
+                      class="{control} max-w-full pointer-coarse:min-h-11"
+                      {disabled}
+                      value={levels.includes(choice.effort) ? choice.effort : ''}
+                      onchange={(e) => {
+                        choice.effort = e.currentTarget.value;
+                        resetBypass();
+                      }}
                     >
-                  {/each}
-                </select>
+                      <option value="">Default effort</option>
+                      {#each levels as level (level)}
+                        <option value={level}>{level}</option>
+                      {/each}
+                    </select>
+                  {/if}
+                </div>
               </div>
             {/if}
             <details class="ml-5 mt-1">
@@ -184,7 +215,9 @@
         {#if draft.mode === 'auto'}
           <p class="text-muted-foreground">Claude uses Accept edits if Auto is unavailable.</p>
         {:else if draft.mode === 'bypassPermissions'}
-          <p class="text-destructive">Changing the selection or agent resets bypass to Auto.</p>
+          <p class="text-destructive">
+            Changing a task selection, agent or effort resets bypass to Auto.
+          </p>
         {/if}
       {/if}
     {:else}

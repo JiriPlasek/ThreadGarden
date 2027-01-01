@@ -8,6 +8,8 @@
   import XIcon from '@lucide/svelte/icons/x';
   import { Button } from '#lib/components/ui/button/index.js';
   import { isCodexChat } from '#lib/runtime.js';
+  import { isPhone } from '#lib/native.js';
+  import { CHAT_TAB } from '#lib/state/workspaces.svelte.js';
   import { rowPx } from '#lib/interface-scale.js';
   import { supportsMove, supportsTitleSuggest } from '#lib/projects.js';
   import ActionTooltip from '#lib/components/ActionTooltip.svelte';
@@ -79,8 +81,18 @@
     onOpen?: (chat: MachineChat) => void;
   } = $props();
 
-  const { sessions, places, tabs, agents, settings, machines, scopes, power, interaction } =
-    useApp();
+  const {
+    sessions,
+    places,
+    tabs,
+    agents,
+    settings,
+    machines,
+    scopes,
+    power,
+    interaction,
+    workspaces,
+  } = useApp();
   const local = scopes.local();
 
   /** The scope of a machine (This PC's for a project without one). */
@@ -410,7 +422,16 @@
       return;
     }
     cursor = keyOf(chat);
-    tabs.openTab({ machineId: chat.machineId, sessionId: chat.sessionId });
+    const target = { machineId: chat.machineId, sessionId: chat.sessionId };
+    const parent = 'nested' in chat ? chat.nested.coordinatorId : chat.threadOf?.coordinatorId;
+    if (!isPhone && parent) {
+      tabs.openThread(target, parent);
+      workspaces.of(chatKey(target)).activate(CHAT_TAB);
+    } else {
+      tabs.openTab(target);
+      if (tabs.childrenOf(chatKey(target)).length)
+        workspaces.of(chatKey(target)).activate(CHAT_TAB);
+    }
     if (!('nested' in chat)) onOpen?.(chat);
   };
 

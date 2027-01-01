@@ -1903,6 +1903,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           }
           if (patch.autoResume !== undefined) resumesRef.current?.settingChanged();
           if (patch.chatThreads === true) threadsRef.current?.turnedOn();
+          if (patch.chatThreads === false) threadsRef.current?.turnedOff();
           if (patch.chatThreadsAtOnce !== undefined) threadsRef.current?.coordinator.limitChanged();
         },
       });
@@ -2126,6 +2127,10 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         autoResume: autoResumes,
         projectOf: (cwd) => cat.projectIdOfCwd(cwd),
         bucketOf: (id) => opened.metaOf(id).bucket,
+        buckets: bucketList,
+        hasOpenFiles: (id) => fileWatches.openPaths(id).length > 0,
+        hasSchedule: (id) =>
+          chatLoops.has(id) || scheduledSends.list(id).some((send) => send.state !== 'failed'),
         db: opened,
         processFolders: () =>
           (processes?.all() ?? []).flatMap((r) => (r.state === 'ended' ? [] : [r.runFolder])),

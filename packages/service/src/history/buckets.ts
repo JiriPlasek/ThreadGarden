@@ -92,6 +92,20 @@ export class Buckets {
     bucket: Bucket,
     hold: { until?: number | undefined; note?: string | undefined } = {},
   ): SetBucketResult {
+    return this.move(sessionIds, bucket, hold);
+  }
+
+  /** A coordinator can end one of its own idle threads as it archives it. */
+  archiveThread(coordinatorId: string, sessionId: string): SetBucketResult {
+    return this.move([sessionId], 'archived', {}, coordinatorId);
+  }
+
+  private move(
+    sessionIds: readonly string[],
+    bucket: Bucket,
+    hold: { until?: number | undefined; note?: string | undefined },
+    byCoordinator?: string,
+  ): SetBucketResult {
     const ids = [...new Set(sessionIds)];
     const threadsOf = bucket === 'archived' ? this.threadsOf() : new Map<string, string[]>();
     const threadIds = new Set([...threadsOf.values()].flat());
@@ -105,7 +119,11 @@ export class Buckets {
       const own = threadsOf.get(id) ?? [];
       if (!threadIds.has(id) && (isActive || own.some((t) => this.runs(t, summaries.get(t)))))
         return CHAT_THREADS_ERRORS.running;
-      if (s.live) return 'LIVE';
+      if (byCoordinator !== undefined) {
+        if (own.length || !threadsOf.get(byCoordinator)?.includes(id)) return 'NOT_FOUND';
+        if (s.bucket !== 'active' || s.pinned || s.unread || s.backFromHold) return 'KEEP';
+        if (s.external || s.runningTasks || s.loop) return 'RUNNING';
+      } else if (s.live) return 'LIVE';
       return isActive || runsElsewhere(s) ? 'RUNNING' : undefined;
     };
     const refused = new Map(ids.map((id) => [id, refusal(id)]));
@@ -137,6 +155,7 @@ export class Buckets {
       }
     }
     if (moved.length > 0) {
+      if (byCoordinator !== undefined) this.threads?.end(moved);
       if (along.size > 0) this.threads?.end([...along]);
       this.db.setBucket(
         moved,

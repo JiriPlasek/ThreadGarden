@@ -30,6 +30,8 @@ export type CodexRecord = {
   preservePermissions?: boolean;
   /** Started with the thread tools, which Codex then keeps. Absent in older records. */
   threadTools?: boolean;
+  /** First version has no marker. Codex stores the tool schema when a chat starts. */
+  threadToolsVersion?: 2;
   runtimeVersion?: string;
   contextUsage?: { used: number; max: number };
   createdAt: number;

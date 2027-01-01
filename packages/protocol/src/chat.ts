@@ -191,6 +191,14 @@ export type Place = z.infer<typeof PlaceSchema>;
 
 export const ChatHeaderInfoSchema = z.object({
   runtime: z.enum(['claude', 'codex']).optional(),
+  /** Applies only to this live coordinator. Omitted on older services and child chats. */
+  threadStart: z
+    .object({
+      mode: z.enum(['ask', 'auto', 'off']),
+      /** Changes with the process and every permission change. */
+      revision: z.string().min(1),
+    })
+    .optional(),
   /**
    * The to-do tool the chat's Claude Code session offers, from the tools its
    * start (`system/init`) lists: `tasks` (TaskCreate), `todos` (TodoWrite) or

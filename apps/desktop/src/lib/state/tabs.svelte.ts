@@ -1,3 +1,4 @@
+import { SvelteMap } from 'svelte/reactivity';
 import { quietly, type Api } from './api';
 import type { DropTarget } from '../layout/tab-drag.svelte';
 import {
@@ -28,6 +29,8 @@ export const isUtilityTab = (id: string): boolean => id === ANALYTICS_TAB || id 
 
 /** A tab of the main pane: an agent chat (by chat key) or a desktop view. */
 export type TopTab = { id: string };
+/** One coordinator's open child chats, all on the same machine. */
+type ThreadGroup = { open: string[]; selected: string | null };
 
 const isChat = (id: string): boolean => !isUtilityTab(id);
 
@@ -39,6 +42,7 @@ const isChat = (id: string): boolean => !isUtilityTab(id);
 type Persisted = {
   open: string[];
   active: string | null;
+  threads?: Record<string, ThreadGroup>;
   layout?: StoredLayout;
   focused?: string;
 };
@@ -73,6 +77,7 @@ export type CloseGuard = (keys: string[]) => boolean | Promise<boolean>;
  */
 export class TabsState {
   readonly layout: LayoutState<TopTab>;
+  private readonly threads = new SvelteMap<string, ThreadGroup>();
   /** The colours given to chats' tabs, open or not. */
   readonly colors = new TabColors();
   restored = $state(false);
@@ -115,10 +120,24 @@ export class TabsState {
     return () => this.subscribers.delete(cb);
   };
 
-  /** Chat keys (`machineId/sessionId`, see `refs.ts`), group by group in reading order. */
-  get open(): string[] {
+  private get topKeys(): string[] {
     return this.layout.tabs.map((t) => t.id).filter(isChat);
   }
+
+  /** Include child chats so they keep their workspaces, unsaved edits and drafts. */
+  get open(): string[] {
+    return this.topKeys.flatMap((id) => [id, ...this.childrenOf(id)]);
+  }
+
+  childrenOf = (key: string): readonly string[] => this.threads.get(key)?.open ?? [];
+
+  coordinatorOf = (key: string): string | undefined => {
+    for (const [parent, group] of this.threads) if (group.open.includes(key)) return parent;
+    return undefined;
+  };
+
+  /** The conversation in front, which receives shortcuts and read receipts. */
+  displayed = (top: string): string => this.threads.get(top)?.selected ?? top;
 
   /**
    * The focused group's active chat: "the chat" for shortcuts and the window
@@ -126,7 +145,7 @@ export class TabsState {
    */
   get active(): string | null {
     const id = this.layout.active;
-    return id !== null && isChat(id) ? id : null;
+    return id !== null && isChat(id) ? this.displayed(id) : null;
   }
 
   /** The Analytics tab is open (in some group). */
@@ -144,7 +163,10 @@ export class TabsState {
    * group's while they don't all fit).
    */
   get shown(): string[] {
-    return this.layout.shownGroups.map((g) => g.active).filter((id) => id !== '' && isChat(id));
+    return this.layout.shownGroups
+      .map((g) => g.active)
+      .filter((id) => id !== '' && isChat(id))
+      .map(this.displayed);
   }
 
   /** Whether a chat is on screen. */
@@ -156,12 +178,13 @@ export class TabsState {
    */
   inUnfocusedPane = (chat: ChatRef | string): boolean => {
     const key = this.keyOf(chat);
-    const g = this.layout.groupOf(key);
-    return g !== null && g !== this.layout.focused && this.layout.group(g)?.active === key;
+    const top = this.coordinatorOf(key) ?? key;
+    const g = this.layout.groupOf(top);
+    return g !== null && g !== this.layout.focused && this.layout.group(g)?.active === top;
   };
 
   /** The id of the group holding a chat's tab (or the Analytics tab). */
-  groupOf = (id: string): string | null => this.layout.groupOf(id);
+  groupOf = (id: string): string | null => this.layout.groupOf(this.coordinatorOf(id) ?? id);
 
   /**
    * The key of a chat. A string is taken as a chat key when it is one, else
@@ -237,6 +260,7 @@ export class TabsState {
             if (!this.layout.has(key))
               this.layout.open({ id: key }, { group: focused, background: true });
           this.quiet = false;
+          this.restoreThreads(v.threads);
         }
       }
     } catch {
@@ -247,12 +271,65 @@ export class TabsState {
     this.changed(false);
   };
 
-  /** Opens a chat's tab (in the focused group) and shows it; an open one comes forward where it is. */
-  openTab = (chat: ChatRef | string): void => this.layout.open({ id: this.keyOf(chat) });
+  private restoreThreads = (stored: Persisted['threads']): void => {
+    this.threads.clear();
+    if (!stored || typeof stored !== 'object') return;
+    const taken = new Set(this.topKeys);
+    for (const [key, group] of Object.entries(stored)) {
+      const top = this.storedKey(key);
+      const parent = parseChatKey(top);
+      if (!parent || !this.layout.has(top) || !Array.isArray(group?.open)) continue;
+      const open: string[] = [];
+      for (const entry of group.open) {
+        if (typeof entry !== 'string') continue;
+        const child = this.storedKey(entry);
+        if (taken.has(child) || parseChatKey(child)?.machineId !== parent.machineId) continue;
+        taken.add(child);
+        open.push(child);
+      }
+      const active = typeof group.selected === 'string' ? this.storedKey(group.selected) : '';
+      if (open.length)
+        this.threads.set(top, { open, selected: open.includes(active) ? active : null });
+    }
+  };
+
+  /** A direct request for a chat selects it, even when its top-level tab is already in front. */
+  openTab = (chat: ChatRef | string): void => {
+    const key = this.keyOf(chat);
+    const parent = this.coordinatorOf(key);
+    const top = parent ?? key;
+    const group = this.threads.get(top);
+    if (group) this.selectThread(top, group.open, parent ? key : null);
+    else this.layout.open({ id: key });
+  };
+
+  /** Opening a thread from a deep link may already have made it a top-level tab. */
+  openThread = (child: ChatRef, coordinatorId: string): void => {
+    const key = chatKey(child);
+    const top = chatKey({ machineId: child.machineId, sessionId: coordinatorId });
+    if (!coordinatorId || top === key || this.coordinatorOf(top) || this.threads.has(key)) return;
+    const previous = this.coordinatorOf(key);
+    if (previous) return this.openTab(key);
+    this.selectThread(top, [...this.childrenOf(top), key], key);
+  };
+
+  private selectThread = (top: string, open: string[], selected: string | null): void => {
+    // Publish one change, so the chat never drops out of the open set during a move.
+    this.quiet = true;
+    try {
+      this.threads.set(top, { open, selected });
+      this.layout.open({ id: top });
+      if (selected && this.layout.has(selected)) this.layout.close([selected]);
+    } finally {
+      this.quiet = false;
+    }
+    this.changed();
+  };
 
   /** Shows an open chat (or the Analytics tab) in its group, which takes the focus. */
   activate = (chat: ChatRef | string): void => {
     const key = this.keyOf(chat);
+    if (this.coordinatorOf(key)) return this.openTab(key);
     if (key === ANALYTICS_TAB) {
       // The chat it now covers is the one to come back when it closes.
       const g = this.layout.groupOf(ANALYTICS_TAB);
@@ -266,6 +343,17 @@ export class TabsState {
   close = (chat: ChatRef | string): void => {
     const key = this.keyOf(chat);
     if (key === ANALYTICS_TAB) return this.closeAnalytics();
+    const top = this.coordinatorOf(key);
+    if (top)
+      return this.guarded([key], () => {
+        const group = this.threads.get(top);
+        if (!group || !group.open.includes(key)) return;
+        const open = group.open.filter((k) => k !== key);
+        if (!open.length) this.threads.delete(top);
+        else
+          this.threads.set(top, { open, selected: group.selected === key ? null : group.selected });
+        this.changed();
+      });
     if (!this.layout.has(key)) return;
     this.guarded(isChat(key) ? [key] : [], () => this.closeTabs([key]));
   };
@@ -317,7 +405,7 @@ export class TabsState {
   /** Opens (or shows) the Analytics tab, first in the focused group; the chat it covers comes back after. */
   showAnalytics = (): void => {
     if (this.analyticsOpen) return this.activate(ANALYTICS_TAB);
-    this.behindAnalytics = this.active;
+    this.behindAnalytics = this.active ? this.layout.active : null;
     this.layout.open({ id: ANALYTICS_TAB }, { index: 0 });
   };
 
@@ -428,7 +516,10 @@ export class TabsState {
 
   /** Runs `close` now, or once the user agreed to lose unsaved file edits in `keys`' chats. */
   private guarded = (keys: string[], close: () => void): void => {
-    const ok = keys.length === 0 || !this.guard ? true : this.guard(keys);
+    const ok =
+      keys.length === 0 || !this.guard
+        ? true
+        : this.guard(keys.flatMap((key) => [key, ...this.childrenOf(key)]));
     if (ok === true) return close();
     if (ok === false) return;
     void ok.then((yes) => {
@@ -446,10 +537,16 @@ export class TabsState {
 
   private changed = (persist = true): void => {
     if (this.quiet) return;
+    for (const top of this.threads.keys()) if (!this.layout.has(top)) this.threads.delete(top);
     if (persist && this.api) {
       const value: Persisted = {
-        open: this.open,
-        active: this.active ?? (this.analyticsShown ? this.behindAnalytics : null),
+        open: this.topKeys,
+        active: this.active
+          ? this.layout.active
+          : this.analyticsShown
+            ? this.behindAnalytics
+            : null,
+        ...(this.threads.size && { threads: Object.fromEntries(this.threads) }),
         layout: storedLayout(
           this.layout.root,
           (t) => isChat(t.id),

@@ -555,12 +555,15 @@ describe('Claude process controls over MCP', () => {
 });
 
 describe('Claude thread tools over MCP', () => {
-  const PLAN = { threads: [{ title: 'API', task: 'Build it.', agent: 'claude' }] };
+  const PLAN = { threads: [{ title: 'API', task: 'Build it.', agent: 'claude', effort: 'high' }] };
+  const effortLevels = { claude: ['high'] };
   const started: unknown[] = [];
   const threads = (on = true, hasThreads = false): TgThreads => ({
     offered: () => on || hasThreads,
     refusal: () => (on ? undefined : 'Threads are off.'),
+    levels: async () => effortLevels,
     propose: async (items) => ({
+      effortLevels,
       threads: items,
       permissionMode: 'auto',
       uncommitted: false,
@@ -576,6 +579,7 @@ describe('Claude thread tools over MCP', () => {
     message: async () => {},
     commit: async () => false,
     stop: async () => {},
+    archive: async () => {},
   });
   const optionsWith = (tg: Partial<ThreadgardenContext>) =>
     buildQueryOptions({
@@ -613,6 +617,10 @@ describe('Claude thread tools over MCP', () => {
     expect((await listed(on)).map((t) => t.name)).toEqual([...THREAD_TOOLS]);
     expect(on.systemPrompt).toMatchObject({ append: `${CLAUDE_APPEND} ${THREAD_INSTRUCTIONS}` });
     expect(THREAD_INSTRUCTIONS).toMatch(/only when the owner asks/);
+    expect(THREAD_INSTRUCTIONS).toContain('list_threads for the current permission');
+    expect(THREAD_INSTRUCTIONS).toContain('without asking for confirmation');
+    expect(THREAD_INSTRUCTIONS).toContain('high effort for everyone');
+    expect(THREAD_INSTRUCTIONS).toContain('archive_thread');
   });
 
   it('leave a chat as it was before them while the setting is off', async () => {
@@ -663,7 +671,15 @@ describe('Claude thread tools over MCP', () => {
       const reads = t.name === 'list_threads' || t.name === 'read_thread';
       expect(t.annotations).toMatchObject({ readOnlyHint: reads, destructiveHint: !reads });
     }
-    expect(tools[0]!.inputSchema.properties?.threads).toMatchObject({ minItems: 1, maxItems: 8 });
+    expect(tools[0]!.inputSchema.properties?.threads).toMatchObject({
+      minItems: 1,
+      maxItems: 8,
+      items: {
+        required: ['title', 'task', 'agent'],
+        additionalProperties: false,
+        properties: { effort: { type: 'string' } },
+      },
+    });
   });
 
   it('may wait a week for the owner', () => {

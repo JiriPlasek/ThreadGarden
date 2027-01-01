@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import XIcon from '@lucide/svelte/icons/x';
   import RefreshIcon from '@lucide/svelte/icons/refresh-cw';
+  import { agentNameOf } from '#lib/runtime.js';
   import { useScope } from '#lib/state/context.js';
   import { ChatThreads, canStopThread, threadGroups } from '#lib/state/chat-threads.svelte.js';
   import ConfirmDialog from '../ConfirmDialog.svelte';
@@ -124,15 +125,18 @@
         <ul class="mb-4 grid gap-2">
           {#each rows as t (t.sessionId)}
             <li data-session-id={t.sessionId} class="min-w-0 rounded-lg border bg-background p-3">
-              <div class="flex min-w-0 items-center gap-2 font-medium">
-                <ProviderIcon codex={t.agent === 'codex'} /><span
-                  class="break-words [overflow-wrap:anywhere]">{t.title}</span
-                >
+              <div class="text-muted-foreground mb-1 flex flex-wrap items-center gap-1.5">
+                <ProviderIcon codex={t.agent === 'codex'} decorative />
+                <span>{agentNameOf(t.agent)}</span>
+                {#if t.effort}
+                  <span class="break-words">· Initial effort {t.effort}</span>
+                {/if}
               </div>
+              <p class="font-medium break-words [overflow-wrap:anywhere]">{t.title}</p>
               {#if t.branch}<p class="text-muted-foreground mt-1 font-mono break-all">
                   {t.branch}
                 </p>{/if}
-              {#if t.summary?.bucket === 'archived'}<p class="mt-1">
+              {#if t.summary ? t.summary.bucket === 'archived' : t.archived}<p class="mt-1">
                   Archived{t.worktree === 'present' ? ' · Worktree present' : ''}
                 </p>{/if}
               {#if t.worktree === 'removed' && t.branch}

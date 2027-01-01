@@ -32,6 +32,15 @@ export const CHAT_THREADS_ERRORS = {
 export const ThreadAgentSchema = z.enum(['claude', 'codex']);
 export type ThreadAgent = z.infer<typeof ThreadAgentSchema>;
 
+/** Provider-owned names. An approved thread without an effort uses its runtime's default. */
+export const ThreadEffortSchema = z.string().min(1).max(64).regex(/^\S+$/);
+export const ThreadEffortsSchema = z.partialRecord(ThreadAgentSchema, ThreadEffortSchema);
+export type ThreadEfforts = z.infer<typeof ThreadEffortsSchema>;
+export const ThreadEffortLevelsSchema = z.object({
+  claude: z.array(ThreadEffortSchema),
+  codex: z.array(ThreadEffortSchema),
+});
+
 export const ThreadPlanItemSchema = z.object({
   /** One line. */
   title: z
@@ -41,6 +50,8 @@ export const ThreadPlanItemSchema = z.object({
     .regex(/^[^\r\n\u2028\u2029]*$/),
   task: z.string().min(1).max(8000),
   agent: ThreadAgentSchema,
+  /** Requested by the coordinator in a proposal. The owner can change or clear it at approval. */
+  effort: ThreadEffortSchema.optional(),
 });
 export type ThreadPlanItem = z.infer<typeof ThreadPlanItemSchema>;
 
@@ -59,6 +70,8 @@ export const ThreadProposalSchema = ThreadPlanSchema.extend({
   copies: z.array(z.string()),
   /** Why an agent can't be picked; absent for one that can. */
   unavailable: z.partialRecord(ThreadAgentSchema, z.string()),
+  /** Levels offered by each agent's default model on the coordinator's machine. */
+  effortLevels: ThreadEffortLevelsSchema.partial().optional(),
 });
 export type ThreadProposal = z.infer<typeof ThreadProposalSchema>;
 
@@ -81,6 +94,8 @@ export const ChatThreadSchema = z.object({
   coordinatorId: z.string(),
   title: z.string(),
   agent: ThreadAgentSchema,
+  /** The initial choice. Later changes in the child chat are independent. */
+  effort: ThreadEffortSchema.optional(),
   state: ChatThreadStateSchema,
   branch: z.string(),
   base: z.string(),
@@ -90,6 +105,8 @@ export const ChatThreadSchema = z.object({
     .object({ files: count, added: count, removed: count, uncommitted: z.boolean() })
     .optional(),
   worktree: z.enum(['present', 'removed']),
+  /** The thread's chat is archived. Its worktree can still be present. */
+  archived: z.boolean().optional(),
   /** Supplied by chat lists. A queued or failed thread may have no chat yet. */
   hasChat: z.boolean().optional(),
   /** Last known archive outcome. A retained branch can outlive a removed worktree. */

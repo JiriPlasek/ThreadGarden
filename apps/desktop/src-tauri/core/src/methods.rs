@@ -542,6 +542,8 @@ pub const REFUSED: &[&str] = &[
     "power.shutdown",
     // Threads belong to their machine's chats: the phone asks that machine.
     "chatThreads.list",
+    "chatThreads.effortLevels",
+    "chatThreads.setAutoStart",
     "chatThreads.stop",
     "chatThreads.stopAll",
     "chatThreads.reviewed",

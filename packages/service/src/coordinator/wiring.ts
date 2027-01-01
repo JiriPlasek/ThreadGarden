@@ -13,6 +13,7 @@ import type {
   ChatStatus,
   ChatThreadDiff,
   EventMsg,
+  Params,
   Settings,
   ThreadAgent,
 } from '@threadgarden/protocol';
@@ -24,7 +25,7 @@ import { THREADS_OFF, type TgThreads, type ThreadTool } from '../chat/thread-too
 import type { TitleMessage } from '../chat/titles.js';
 import { ServiceError } from '../errors.js';
 import { isInside } from '../files/project-path.js';
-import type { BucketThreads } from '../history/buckets.js';
+import type { Buckets, BucketThreads } from '../history/buckets.js';
 import type { CatalogThreads } from '../history/catalog.js';
 import type { Db } from '../history/db.js';
 import type { SDKMessage } from '../sdk/adapter.js';
@@ -51,7 +52,13 @@ export type ThreadWiringDeps = {
   host: SessionHost;
   chats: Pick<
     ChatHandlers,
-    'send' | 'createThread' | 'conversation' | 'folderOf' | 'requireRunnable' | 'end'
+    | 'send'
+    | 'createThread'
+    | 'threadEfforts'
+    | 'conversation'
+    | 'folderOf'
+    | 'requireRunnable'
+    | 'end'
   >;
   settings(): Pick<Settings, 'chatThreads' | 'chatThreadsAtOnce'>;
   /** Why the agent can't work although it is installed (`ChatHandlerDeps.signInProblem`). */
@@ -69,6 +76,9 @@ export type ThreadWiringDeps = {
   };
   projectOf(cwd: string): string;
   bucketOf(sessionId: string): Bucket;
+  buckets: Pick<Buckets, 'archiveThread'>;
+  hasOpenFiles(sessionId: string): boolean;
+  hasSchedule(sessionId: string): boolean;
   /** The folders of running project processes. */
   processFolders(): string[];
   /** See `ThreadArchiveDeps`. */
@@ -531,15 +541,18 @@ export class ThreadWiring {
     return {
       offered,
       refusal: (tool = 'propose_threads') => this.refusal(sessionId, tool),
+      levels: () => this.effortLevels(sessionId),
       propose: async (items) => {
         const [origin, claude, codex] = await Promise.all([
           this.trees.origin(this.requireFolder(sessionId)),
           this.unavailable('claude'),
           this.unavailable('codex'),
         ]);
+        const effortLevels = await this.levelsFor(sessionId, claude, codex);
         return {
           threads: items,
           permissionMode: 'auto',
+          effortLevels,
           uncommitted: origin.dirty,
           copies: origin.copies,
           unavailable: { ...(claude && { claude }), ...(codex && { codex }) },
@@ -551,7 +564,66 @@ export class ThreadWiring {
       message: (id, text) => coordinator.message(sessionId, id, text),
       commit: (id, message) => coordinator.commit(sessionId, id, message),
       stop: (id) => coordinator.stop(id, 'coordinator'),
+      archive: (id, signal) => this.archiveThread(sessionId, id, signal),
     };
+  }
+
+  /** Unlike an owner archive, a coordinator must leave unfinished work and open files alone. */
+  private async archiveThread(
+    coordinatorId: string,
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const check = () => {
+      if (signal?.aborted || this.closed)
+        throw new ServiceError('WITHDRAWN', 'The archive request was cancelled.');
+      if (this.coordinator.coordinatorOf(id) !== coordinatorId)
+        throw new ServiceError('NOT_FOUND', 'You have no thread with this id.');
+      this.events.flush(id);
+      const row = this.requireThread(id);
+      const session = this.deps.host.get(id);
+      if (
+        this.buckets.isActive(id) ||
+        row.nextMessage !== null ||
+        row.turnBy !== null ||
+        this.writing.has(id) ||
+        this.deps.hasSchedule(id) ||
+        session?.appending ||
+        session?.hasLoop ||
+        session?.runningTasks ||
+        session?.queued().length ||
+        session?.pendingRequests().length
+      )
+        throw new ServiceError(
+          'THREADS_RUNNING',
+          'This thread still has work or a request pending.',
+        );
+      if (this.status(id) !== 'idle')
+        throw new ServiceError('NOT_FOUND', 'This thread has no chat here to archive.');
+      if (this.deps.hasOpenFiles(id))
+        throw new ServiceError(
+          'NOT_SUPPORTED',
+          'The owner has files open in this thread. Leave it active.',
+        );
+      return row;
+    };
+    const row = check();
+    if (this.deps.bucketOf(id) === 'archived') return;
+    if (row.worktree === 'present') await this.trees.requireArchivable(row);
+    // Nothing waits between the last check and Buckets ending the idle chat.
+    const current = check();
+    // The background check can discover the very same merge in the meantime.
+    const finished = row.state === 'ready' && current.state === 'done';
+    if ((!finished && current.state !== row.state) || current.worktree !== row.worktree)
+      throw new ServiceError('WITHDRAWN', 'The thread changed. Check its state and try again.');
+    const { skipped } = this.deps.buckets.archiveThread(coordinatorId, id);
+    if (skipped.length)
+      throw new ServiceError(
+        'NOT_SUPPORTED',
+        skipped[0]!.reason === 'KEEP'
+          ? 'This thread is pinned, on hold or awaiting the owner. Leave it active.'
+          : 'This thread is unavailable or still in use. It was not archived.',
+      );
   }
 
   /** What the threads' tables say; a failure to read them never fails an ordinary chat. */
@@ -572,12 +644,79 @@ export class ThreadWiring {
     }
   }
 
+  private requireCoordinator(sessionId: string) {
+    const chat = this.deps.host.get(sessionId);
+    if (!chat?.live)
+      throw new ServiceError('NOT_LIVE', 'Open a live chat to change automatic threads.');
+    const why = this.refusal(sessionId, 'propose_threads');
+    if (
+      why ||
+      this.isThread(sessionId) ||
+      !chat.header.threadStart ||
+      chat.header.threadStart.mode === 'off'
+    )
+      throw new ServiceError(
+        'INVALID_PARAMS',
+        why ?? 'Automatic threads are unavailable in this chat.',
+      );
+    return chat;
+  }
+
+  /** Show the coordinator the same choices as the pre-approval dialog and the plan card. */
+  async effortLevels(sessionId: string) {
+    this.requireCoordinator(sessionId);
+    const [claude, codex] = await Promise.all([
+      this.unavailable('claude'),
+      this.unavailable('codex'),
+    ]);
+    return this.levelsFor(sessionId, claude, codex);
+  }
+
+  private async levelsFor(sessionId: string, noClaude?: string, noCodex?: string) {
+    const [claude, codex] = await Promise.all([
+      noClaude ? [] : this.deps.chats.threadEfforts(sessionId, 'claude'),
+      noCodex ? [] : this.deps.chats.threadEfforts(sessionId, 'codex'),
+    ]);
+    return { claude, codex };
+  }
+
+  /** Per-process opt-in. The actual plan rechecks the levels against the current catalogs. */
+  setAutoStart({
+    sessionId,
+    revision,
+    enabled,
+    efforts,
+  }: Params<'chatThreads.setAutoStart'>): void {
+    const chat = this.requireCoordinator(sessionId);
+    // A delayed confirmation on another device cannot restore a revoked grant
+    // or give a replacement process permission under the same chat id.
+    if (chat.header.threadStart?.revision !== revision)
+      throw new ServiceError(
+        'INVALID_PARAMS',
+        'Thread permissions changed. Check this chat again.',
+      );
+    chat.setThreadStartMode(enabled ? 'auto' : 'ask', efforts);
+  }
+
+  turnedOff(): void {
+    const { host } = this.deps;
+    for (const { sessionId, live } of host.list()) {
+      const chat = live && host.get(sessionId);
+      if (chat && chat.header.threadStart) chat.setThreadStartMode('off');
+    }
+  }
+
   /** The setting was turned on: Claude chats that run without the tools get them, between turns. */
   turnedOn(): void {
     const { host } = this.deps;
     for (const { sessionId, live } of host.list()) {
-      if (!live || isCodexSession(sessionId) || this.equipped.has(sessionId)) continue;
+      if (!live) continue;
       if (this.isThread(sessionId) || this.refusal(sessionId, 'propose_threads')) continue;
+      if (isCodexSession(sessionId) || this.equipped.has(sessionId)) {
+        const chat = host.get(sessionId);
+        if (chat?.header.threadStart?.mode === 'off') chat.setThreadStartMode('ask');
+        continue;
+      }
       this.safely(`giving ${sessionId} the thread tools`, () => {
         host.restartWhenIdle(sessionId);
       });
@@ -643,14 +782,15 @@ export class ThreadWiring {
   private chats(): Chats {
     const { host, chats, autoResume } = this.deps;
     return {
-      create: async ({ sessionId, cwd, text, permissionMode }) => {
+      create: async (p) => {
+        const { sessionId, permissionMode } = p;
         const agent = isCodexSession(sessionId) ? 'codex' : 'claude';
         const why = await this.unavailable(agent);
         if (why) throw new Error(why);
         const title = this.store.get(sessionId)?.title ?? '';
         if (permissionMode === 'auto') this.askedForAuto.add(sessionId);
         try {
-          await chats.createThread({ sessionId, cwd, text, permissionMode, title });
+          await chats.createThread({ ...p, title });
         } catch (err) {
           this.askedForAuto.delete(sessionId);
           throw err;

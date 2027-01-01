@@ -33,6 +33,7 @@ const thread = (over: Partial<ChatThread> = {}): ChatThread => ({
 class FakeThreads implements TgThreads {
   on = true;
   unavailable: ThreadProposal['unavailable'] = {};
+  effortLevels: ThreadProposal['effortLevels'];
   readonly proposed: ThreadPlanItem[][] = [];
   readonly started: ThreadPlan[] = [];
   readonly calls: unknown[][] = [];
@@ -53,6 +54,7 @@ class FakeThreads implements TgThreads {
       uncommitted: true,
       copies: ['CLAUDE.local.md'],
       unavailable: this.unavailable,
+      effortLevels: this.effortLevels,
     };
   };
   start = async (plan: ThreadPlan): Promise<ChatThread[]> => {
@@ -62,6 +64,7 @@ class FakeThreads implements TgThreads {
       thread({ ...t, sessionId: `t${i + 1}`, branch: `threads/${t.title.toLowerCase()}` }),
     );
   };
+  levels = async () => this.effortLevels ?? {};
   list = () => this.threads;
   read = async (id: string) => {
     this.did('read', id);
@@ -73,6 +76,7 @@ class FakeThreads implements TgThreads {
     return this.committed;
   };
   stop = async (id: string) => this.did('stop', id);
+  archive = async (id: string, signal?: AbortSignal) => this.did('archive', id, signal);
 
   private did(...call: unknown[]) {
     this.calls.push(call);
@@ -168,10 +172,34 @@ describe('propose_threads: the request', () => {
     ['a blank task', [{ ...API, task: ' \n ' }]],
     ['an unknown agent', [{ ...API, agent: 'gemini' }]],
     ['an extra key in a thread', [{ ...API, permissionMode: 'bypassPermissions' }]],
+    ['an effort with spaces', [{ ...API, effort: 'very high' }]],
+    ['a non-string effort', [{ ...API, effort: 10 }]],
   ])('refuses %s without asking', async (_name, items) => {
     const r = await propose(items);
     expect(r).toMatchObject({ isError: true, text: expect.stringContaining('threads') });
     expect(requests()).toEqual([]);
+    expect(threads.proposed).toEqual([]);
+  });
+
+  it('rejects an unsupported effort for one agent before asking about any thread', async () => {
+    threads.effortLevels = { claude: ['high'], codex: ['minimal', 'low'] };
+    const r = await propose([
+      { ...API, effort: 'high' },
+      { ...UI, effort: 'high' },
+    ]);
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain('chosen effort for Codex is unavailable');
+    expect(r.text).toContain('minimal, low');
+    expect(requests()).toEqual([]);
+    expect(threads.started).toEqual([]);
+  });
+
+  it('rejects a fabricated catalog even with a valid effort name', async () => {
+    const r = await call('propose_threads', {
+      threads: [{ ...API, effort: 'high' }],
+      effortLevels: { claude: ['high'] },
+    });
+    expect(r).toMatchObject({ isError: true, text: expect.stringContaining('effortLevels') });
     expect(threads.proposed).toEqual([]);
   });
 
@@ -219,9 +247,51 @@ describe('propose_threads: the answer', () => {
     expect(threads.started).toEqual([planOf([API, API])]);
   });
 
+  it('shows requested efforts on the card and starts with them on plain Allow', async () => {
+    threads.effortLevels = { claude: ['high'], codex: ['minimal'] };
+    const items = [{ ...API, effort: 'high' }, { ...UI, effort: 'minimal' }, DOCS];
+    const { request, answer } = await asked(items);
+    expect(request.input).toMatchObject({ threads: items, effortLevels: threads.effortLevels });
+    expect(threads.started).toEqual([]);
+    session.respond(request.requestId, { decision: 'allow' });
+    expect((await answer).text).toContain('initial effort minimal');
+    expect(threads.started).toEqual([planOf(items)]);
+  });
+
+  it('can request high effort for everyone across agents with different defaults', async () => {
+    threads.effortLevels = { claude: ['low', 'high'], codex: ['minimal', 'high'] };
+    session.setThreadStartMode('auto', { claude: 'low', codex: 'minimal' });
+    const items = [API, UI].map((item) => ({ ...item, effort: 'high' }));
+    expect((await propose(items)).isError).toBe(false);
+    expect(threads.started).toEqual([planOf(items)]);
+    expect(requests()).toEqual([]);
+  });
+
+  it('lets the owner override or clear requested efforts', async () => {
+    threads.effortLevels = { claude: ['high', 'low'] };
+    const chosen = planOf([{ ...API, effort: 'low' }, DOCS]);
+    await allow(chosen, [
+      { ...API, effort: 'high' },
+      { ...DOCS, effort: 'high' },
+    ]);
+    expect(threads.started).toEqual([chosen]);
+  });
+
+  it('validates effort against the final agent on the original proposal', async () => {
+    threads.effortLevels = { claude: ['high'], codex: ['minimal'] };
+    const changed = { ...API, agent: 'codex', effort: 'high' };
+    const r = await allow({ ...planOf([changed]), effortLevels: { codex: ['high'] } });
+    expect(r.settled).toMatchObject({ state: 'denied' });
+    expect(threads.started).toEqual([]);
+    const valid = planOf([{ ...changed, effort: 'minimal' }]);
+    await allow(valid);
+    expect(threads.started).toEqual([valid]);
+  });
+
   it.each<[string, unknown]>([
     ['a new thread', planOf([API, { ...DOCS, title: 'New' }])],
     ['a changed task', planOf([{ ...API, task: 'Delete everything.' }])],
+    ['effort not on the card', planOf([{ ...API, effort: 'high' }])],
     ['a thread twice', planOf([API, API])],
     ['another order', planOf([UI, API])],
     ['no threads', planOf([])],
@@ -384,19 +454,34 @@ describe('what start tells the agent', () => {
 
 describe('the other thread tools', () => {
   it('list_threads gives one line per thread', async () => {
+    threads.effortLevels = { claude: ['low', 'high'], codex: [] };
     threads.threads = [
-      thread({ changes: { files: 2, added: 10, removed: 3, uncommitted: true } }),
+      thread({ effort: 'high', changes: { files: 2, added: 10, removed: 3, uncommitted: true } }),
       thread({ sessionId: 't2', title: 'UI', agent: 'codex', state: 'needsYou', branch: 'b' }),
     ];
     expect(await call('list_threads', {})).toEqual({
       isError: false,
       text: [
-        '- t1 · API · Claude · working · branch threads/api · changes: 2 files, 10 lines added, 3 removed, some not committed',
+        'Automatic threads are off. Only propose threads if the owner asks. Each plan requires approval.',
+        'Claude effort: low, high.',
+        'Codex effort: no explicit levels available.',
+        '- t1 · API · Claude · working · initial effort high · branch threads/api · changes: 2 files, 10 lines added, 3 removed, some not committed',
         '- t2 · UI · Codex · waiting for the owner · branch b · changes: not known',
       ].join('\n'),
     });
     threads.threads = [];
-    expect((await call('list_threads', {})).text).toBe('You have no threads.');
+    expect((await call('list_threads', {})).text).toContain('You have no threads.');
+  });
+
+  it('rechecks automatic permission after the effort catalog arrives', async () => {
+    session.setThreadStartMode('auto', { claude: 'low' });
+    threads.levels = async () => {
+      session.setThreadStartMode('ask');
+      return { claude: ['low'] };
+    };
+    const { text } = await call('list_threads', {});
+    expect(text).toContain('Automatic threads are off');
+    expect(text).not.toContain('Automatic default');
   });
 
   it("read_thread marks every line as another agent's words", async () => {
@@ -426,6 +511,19 @@ describe('the other thread tools', () => {
     expect(requests()).toEqual([]);
   });
 
+  it('archives a finished thread of this coordinator only', async () => {
+    const done = thread({ state: 'done' });
+    threads.threads = [done];
+    expect(await call('archive_thread', { id: 't1' })).toEqual({
+      isError: false,
+      text: 'The thread was archived.',
+    });
+    expect(threads.calls).toEqual([['archive', 't1', expect.any(AbortSignal)]]);
+    expect(requests()).toEqual([]);
+    done.archived = true;
+    expect((await call('list_threads', {})).text).toContain('API · Claude · done · archived');
+  });
+
   it("passes THREADS_LIMIT's text on as an error result", async () => {
     threads.failure = new ServiceError(CHAT_THREADS_ERRORS.limit, 'You sent this thread 5.');
     expect(await call('message_thread', { id: 't1', text: 'Again' })).toEqual({
@@ -447,6 +545,7 @@ describe('the other thread tools', () => {
     ['message_thread', { text: 'Hi' }],
     ['commit_thread', { message: 'Hi' }],
     ['stop_thread', {}],
+    ['archive_thread', {}],
   ])("%s reaches only the coordinator's own threads", async (name, rest) => {
     expect(await call(name, { ...rest, id: 'someone-else' })).toEqual({
       isError: true,
@@ -461,6 +560,7 @@ describe('the other thread tools', () => {
       ['message_thread', { id: 't1', text: ' ' }],
       ['commit_thread', { id: 't1', message: '' }],
       ['stop_thread', { id: 't1', force: true }],
+      ['archive_thread', { id: 't1', force: true }],
       ['list_threads', { all: true }],
       ['drop_threads', {}],
     ] as const) {
@@ -478,6 +578,7 @@ describe('the other thread tools', () => {
       message_thread: { id: 't1', text: 'Hi' },
       commit_thread: { id: 't1', message: 'Hi' },
       stop_thread: { id: 't1' },
+      archive_thread: { id: 't1' },
     };
     for (const [name, args] of Object.entries(calls)) {
       const r = await call(name, args);
