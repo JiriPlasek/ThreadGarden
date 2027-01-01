@@ -27,6 +27,10 @@ const chatList = (page: Page): Locator => page.getByRole('region', { name: 'Chat
 const composer = (page: Page): Locator => page.getByRole('textbox', { name: 'Message' });
 const row = (page: Page, sessionId: string): Locator =>
   chatList(page).locator(`[role="option"][data-session-id="${sessionId}"]`);
+const showThreads = (page: Page, sessionId: string): Locator =>
+  row(page, sessionId)
+    .locator('..')
+    .getByRole('button', { name: /^Show threads in / });
 
 /** Opens the app on the places, once the phone mock has paired with Ubuntu. */
 const openPhone = async (page: Page): Promise<void> => {
@@ -1124,7 +1128,10 @@ test('automatic threads granted by phone can be revoked from the paired desktop'
     const off = page.getByRole('button', { name: 'Turn off automatic threads' });
     await expect(off).toBeInViewport();
     await remoteCall('chat.send', { sessionId, text: 'Thread demo' });
-    await expect.poll(async () => (await demo.list())[1]?.effort).toBe('high');
+    await expect
+      .poll(async () => (await demo.list()).map((t) => t.state))
+      .toEqual(['ready', 'needsYou', 'queued']);
+    expect((await demo.list())[1]?.effort).toBe('high');
     await expect(page.getByRole('group', { name: 'Thread plan' })).toHaveCount(0);
     const { header } = await remoteCall<{ header: ChatHeaderInfo }>('chat.open', {
       sessionId,
@@ -1187,7 +1194,7 @@ test('coordinator threads open by touch, with Back through review, a child and t
     const search = list.getByRole('searchbox', { name: 'Search chats' });
     await search.fill('Check parser');
     await expect(row(page, sessionId)).toBeVisible();
-    await list.getByRole('button', { name: /^Show threads in / }).tap();
+    await showThreads(page, sessionId).tap();
     const group = page.locator('[data-threads-panel]');
     const docs = group.getByRole('listitem').filter({ hasText: 'Review docs' });
     const child = group.getByRole('listitem').filter({ hasText: 'Check parser' });
@@ -1293,9 +1300,7 @@ test('Back works in a thread group after the paired machine disconnects', async 
       .poll(async () => (await demo.list()).map((t) => t.state))
       .toEqual(['ready', 'needsYou', 'queued']);
     await page.getByRole('button', { name: 'Back to chats' }).tap();
-    await chatList(page)
-      .getByRole('button', { name: /^Show threads in / })
-      .tap();
+    await showThreads(page, demo.sessionId).tap();
     await expect(page.getByRole('button', { name: 'Answer' })).toBeVisible();
     await disconnect!();
     await expect(

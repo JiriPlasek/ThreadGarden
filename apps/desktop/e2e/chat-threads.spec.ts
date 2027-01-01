@@ -45,9 +45,10 @@ test('a coordinator gets approval before working, then exposes waiting, queued a
     const chats = page.getByRole('region', { name: 'Chat list' });
     const nested = (id: string) => chats.locator(`[role="option"][data-session-id="${id}"]`);
     await expect(nested(queued!.sessionId)).toHaveAttribute('aria-disabled', 'true');
-    await chats.getByRole('button', { name: /Hide threads in/ }).click();
+    const group = row.locator('..');
+    await group.getByRole('button', { name: /Hide threads in/ }).click();
     await expect(nested(waiting!.sessionId)).toHaveCount(0);
-    await chats.getByRole('button', { name: /Show threads in/ }).click();
+    await group.getByRole('button', { name: /Show threads in/ }).click();
     await expect(nested(review!.sessionId)).toContainText('Review docs');
     const box = chats.getByRole('listbox');
     await box.evaluate((el) => (el.scrollTop = el.clientHeight * 4));

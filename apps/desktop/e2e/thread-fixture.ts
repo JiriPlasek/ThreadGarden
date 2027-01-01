@@ -1,4 +1,5 @@
-import type { ChatThread, ThreadProposal } from '@threadgarden/protocol';
+import { expect } from '@playwright/test';
+import type { ChatThread, Result, ThreadProposal } from '@threadgarden/protocol';
 import { markAllSeen, serviceCall } from './helpers';
 
 /** Real worktrees under the mock's private temp directory. The remote serves phone tests too. */
@@ -35,9 +36,19 @@ export const createThreadDemo = async (
   }
   const cleanup = async () => {
     try {
-      if ((await list()).length) await call('chatThreads.stopAll', { sessionId });
+      await call('chatThreads.stopAll', { sessionId });
       await call('chat.end', { sessionId });
-      await call('chat.setBucket', { sessionIds: [sessionId], bucket: 'archived' });
+      // Stop can return while a child is still winding down. A successful RPC
+      // with THREADS_RUNNING in skipped leaves the group in the next test's list.
+      await expect
+        .poll(async () => {
+          const { skipped } = await call<Result<'chat.setBucket'>>('chat.setBucket', {
+            sessionIds: [sessionId],
+            bucket: 'archived',
+          });
+          return skipped;
+        })
+        .toEqual([]);
       await markAllSeen(call);
     } finally {
       await restore();
