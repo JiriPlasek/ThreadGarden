@@ -2649,7 +2649,14 @@ describe('Codex provider', () => {
   });
 
   it('does not reapply the previous model’s effort after a paused model change', async () => {
-    const h = harness();
+    // The config returned by resume can still name an effort the new model lacks.
+    const h = harness({
+      'thread/resume': {
+        thread: { id: 'thread-123' },
+        model: 'test-model',
+        reasoningEffort: 'xhigh',
+      },
+    });
     const id = 'codex-00000000-0000-4000-8000-000000000002';
     h.codex.store.save({
       id,
@@ -2674,7 +2681,12 @@ describe('Codex provider', () => {
     sessions.push(session);
     session.send({ text: 'Continue' });
     const c = await h.running();
-    expect(c.calls.find((call) => call.method === 'turn/start')?.params.effort).toBeUndefined();
+    const turn = c.calls.find((call) => call.method === 'turn/start')!.params;
+    expect(turn.effort).toBeUndefined();
+    expect(turn).toMatchObject({
+      collaborationMode: { settings: { model: 'test-model', reasoning_effort: null } },
+    });
+    expect(session.header).toMatchObject({ effort: '', effortState: 'default' });
     expect(h.codex.store.read(id)?.effort).toBeUndefined();
   });
 
