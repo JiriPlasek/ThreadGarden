@@ -514,12 +514,19 @@ describe('stopping', () => {
   it('reports an interrupt that fails, stops the others, and can try again', async () => {
     chats.interrupting.close('claude-0').reject(new Error('No answer.'));
     await c.start('lead', planOf(2));
-    await c.stopAll('lead');
+    await expect(c.stopAll('lead')).rejects.toMatchObject({ code: 'STOP_FAILED' });
     expect(states()).toEqual(['stopped', 'stopped']);
     expect(chats.interrupted).toEqual([id(0), id(1)]);
     expect(errors).toMatchObject([{ message: 'No answer.' }]);
+    chats.interrupting.open(id(0));
     await c.stop(id(0), 'owner');
     expect(chats.interrupted).toEqual([id(0), id(1), id(0)]);
+  });
+
+  it('tells the coordinator when its attempt to stop a thread failed', async () => {
+    await c.start('lead', planOf(1));
+    chats.interrupting.close(id(0)).reject(new Error('Still running'));
+    await expect(c.stop(id(0), 'coordinator')).rejects.toMatchObject({ code: 'STOP_FAILED' });
   });
 });
 

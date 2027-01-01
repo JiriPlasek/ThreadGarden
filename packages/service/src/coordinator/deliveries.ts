@@ -93,10 +93,8 @@ export class Deliveries {
       return;
     }
     const reports = this.brought.get(coordinatorId) ?? [];
+    this.restore(coordinatorId, reports);
     this.brought.delete(coordinatorId);
-    for (const { sessionId, wake, text } of reports) {
-      this.deps.store.addReport(coordinatorId, { sessionId, wake, text });
-    }
   }
 
   /**
@@ -119,11 +117,15 @@ export class Deliveries {
         isCodexSession(coordinatorId) ? 'codex' : 'claude',
       ),
       taken: () => this.take(reports),
-      unread: () => {
-        store.returnReports(coordinatorId, reports);
-        for (const r of reports) this.taken.delete(r.id);
-      },
+      unread: () => this.restore(coordinatorId, reports),
     };
+  }
+
+  /** Keep original order and skip reports superseded or deleted while in flight. */
+  private restore(coordinatorId: string, reports: readonly PendingReport[]): void {
+    if (reports.length === 0) return;
+    this.deps.store.returnReports(coordinatorId, reports);
+    for (const r of reports) this.taken.delete(r.id);
   }
 
   /** The owner wrote to the coordinator, or a turn of it ended well: it can read again. */

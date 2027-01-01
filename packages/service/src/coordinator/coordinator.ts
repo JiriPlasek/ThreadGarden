@@ -518,7 +518,7 @@ export class Coordinator {
   reviewed(sessionId: string): void {
     const row = this.deps.store.get(sessionId);
     if (row?.state !== 'ready') return;
-    this.attempt(`marking thread ${sessionId} as done`, () => this.set(row, { state: 'done' }));
+    this.set(row, { state: 'done' });
   }
 
   /**
@@ -720,8 +720,14 @@ export class Coordinator {
    */
   private async stopRows(rows: ThreadRow[], by: Stopper): Promise<void> {
     const { toInterrupt, failures } = this.markStopped(rows, by);
-    await Promise.all(toInterrupt.map((id) => this.interrupt(id)));
+    const results = await Promise.all(toInterrupt.map((id) => this.interrupt(id)));
     if (failures.length > 0) throw failures[0];
+    if (results.includes(false)) {
+      throw new ServiceError(
+        'STOP_FAILED',
+        'A thread or one of its commands may still be running. Check the thread and try stopping it again.',
+      );
+    }
   }
 
   /** Marks them in order, before any is interrupted; synchronous, so nothing starts in between. */
@@ -779,14 +785,17 @@ export class Coordinator {
     }
   }
 
-  private async interrupt(sessionId: string): Promise<void> {
+  private async interrupt(sessionId: string): Promise<boolean> {
     const { chats, onError } = this.deps;
     try {
       await chats.interrupt(sessionId);
+      return true;
     } catch (err) {
       onError(err, `stopping thread ${sessionId}`);
+      return false;
+    } finally {
+      this.stoppedIfIdle(sessionId);
     }
-    this.stoppedIfIdle(sessionId);
   }
 
   /** A stopped thread's turn is over, unless its chat still runs or is about to. */

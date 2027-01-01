@@ -1136,6 +1136,15 @@ it('commit measures nothing when a turn began meanwhile', async () => {
 });
 
 describe('reviewed', () => {
+  it('reports a failed review write to the caller and keeps the thread ready', async () => {
+    await end(ids[0]!);
+    failUpdatesOf(store, 1, (_, patch) => patch.state === 'done');
+    expect(() => c.reviewed(ids[0]!)).toThrow('Disk full.');
+    expect(row(0).state).toBe('ready');
+    c.reviewed(ids[0]!);
+    expect(row(0).state).toBe('done');
+  });
+
   it('turns only a ready thread into done', async () => {
     await end(ids[0]!);
     await end(ids[1]!, false);
@@ -1264,6 +1273,35 @@ describe('limitChanged', () => {
 });
 
 describe('returned', () => {
+  it('restores an unread batch before the reports that arrived later', async () => {
+    await end(ids[0]!);
+    await end(ids[1]!);
+    expect(waiting().map((r) => r.sessionId)).toEqual([ids[1]]);
+    c.returned('lead');
+    expect(waiting().map((r) => r.sessionId)).toEqual(ids);
+  });
+
+  it('does not resurrect a deleted thread’s unread report', async () => {
+    await end(ids[0]!);
+    c.forget(ids[0]!);
+    c.returned('lead');
+    expect(waiting()).toEqual([]);
+  });
+
+  it('keeps only the latest owner report if an earlier batch returns unread', async () => {
+    await end(ids[0]!);
+    await end('lead');
+    write(ids[0]!);
+    await end(ids[0]!);
+    await end(ids[1]!);
+    write(ids[0]!);
+    chats.lastReply = () => 'New owner turn';
+    await end(ids[0]!);
+    c.returned('lead');
+    expect(waiting().map((r) => r.sessionId)).toEqual([ids[1], ids[0]]);
+    expect(waiting()[1]!.text).toContain('New owner turn');
+  });
+
   it('keeps the reports of a message the coordinator never read', async () => {
     await end(ids[0]!);
     expect(waiting()).toEqual([]);
