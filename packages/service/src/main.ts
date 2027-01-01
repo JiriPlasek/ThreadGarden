@@ -1862,6 +1862,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         threads: {
           rows: () => threadsRef.current?.buckets.rows() ?? [],
           isActive: (id) => threadsRef.current?.buckets.isActive(id) ?? false,
+          stoppedWithoutChat: (id) => threadsRef.current?.buckets.stoppedWithoutChat(id) ?? false,
           end: (ids) => threadsRef.current?.buckets.end(ids),
         },
       });
@@ -2127,6 +2128,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         autoResume: autoResumes,
         projectOf: (cwd) => cat.projectIdOfCwd(cwd),
         bucketOf: (id) => opened.metaOf(id).bucket,
+        existing: (ids) => cat.summaries(ids).map((s) => s.sessionId),
         buckets: bucketList,
         hasOpenFiles: (id) => fileWatches.openPaths(id).length > 0,
         hasSchedule: (id) =>

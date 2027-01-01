@@ -15,6 +15,27 @@ export const canStopThread = (t: ChatThread): boolean =>
 
 export type ThreadEntry = ChatThread & { summary?: ChatSummary | undefined };
 
+/** Only newer services can move stopped queue entries that have no chat to move. */
+export const canMoveStopped = (t: ChatThread): boolean =>
+  t.canArchive === true && t.state === 'stopped' && t.hasChat === false;
+
+export async function moveStopped(
+  api: Api,
+  threads: readonly ChatThread[],
+  bucket: 'active' | 'archived',
+): Promise<void> {
+  if (api.status !== 'open') throw new Error('Reconnect to manage these threads.');
+  if (!threads.length || !threads.every(canMoveStopped))
+    throw new Error('Only stopped threads that never started can be moved here.');
+  const { skipped } = await api.request('chat.setBucket', {
+    sessionIds: threads.map((t) => t.sessionId),
+    bucket,
+    stoppedThreadsOnly: true,
+  });
+  if (skipped.length)
+    throw new Error('Some threads could not be moved. Refresh the thread list and try again.');
+}
+
 /** A panel subscribes only while visible. All IDs here belong to its own machine. */
 export class ChatThreads {
   items = $state.raw<ThreadEntry[]>([]);

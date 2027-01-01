@@ -824,6 +824,7 @@ describe('buckets: chat.archiveOlder', () => {
         { sessionId: 'session-4', coordinatorId: 'session-5' },
       ],
       isActive: (id) => id === 'session-2',
+      stoppedWithoutChat: () => false,
       end: (ids) => ended.push([...ids]),
     });
     // 9 and 10 are recent, and 2 is working. Only 5 and its thread 4 can go.
@@ -846,6 +847,7 @@ describe('buckets: chat.archiveOlder', () => {
           { sessionId: 'session-2', coordinatorId: 'session-0' },
         ],
         isActive: () => false,
+        stoppedWithoutChat: () => false,
         end: (ids) => ended.push([...ids]),
       });
       t.setNow(BASE + 31 * DAY);

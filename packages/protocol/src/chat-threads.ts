@@ -109,6 +109,10 @@ export const ChatThreadSchema = z.object({
   archived: z.boolean().optional(),
   /** Supplied by chat lists. A queued or failed thread may have no chat yet. */
   hasChat: z.boolean().optional(),
+  /** A stopped queue entry without a chat that the service can archive or restore. */
+  canArchive: z.boolean().optional(),
+  /** Background agents and processes in this nested chat, as on a top-level row. */
+  runningTasks: count.optional(),
   /** Last known archive outcome. A retained branch can outlive a removed worktree. */
   branchKept: z.boolean().optional(),
   error: z.string().optional(),

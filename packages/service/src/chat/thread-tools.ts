@@ -63,7 +63,8 @@ export const THREAD_DESCRIPTIONS: Record<ThreadTool, string> = {
   stop_thread: 'Stop one of your threads. What it did so far is kept.',
   archive_thread:
     'Archive one of your finished threads after its work has been reviewed or merged and you ' +
-    'no longer need it. Its clean worktree may be removed. You cannot archive a thread that is ' +
+    'no longer need it. You can also archive a thread stopped before it started. ' +
+    'Its clean worktree may be removed. You cannot archive a thread that is ' +
     'working, queued or waiting for the owner.',
 };
 
@@ -263,7 +264,7 @@ const threadLine = (t: ChatThread, withChanges = false): string =>
     oneLine(t.title),
     AGENT[t.agent],
     STATE[t.state],
-    ...(t.archived ? ['archived'] : []),
+    ...(t.archived ? ['archived'] : t.canArchive ? ['stopped before starting, can archive'] : []),
     ...(t.effort ? [`initial effort ${t.effort}`] : []),
     t.branch ? `branch ${t.branch}` : 'no branch',
     ...(withChanges ? [`changes: ${changesText(t.changes)}`] : []),

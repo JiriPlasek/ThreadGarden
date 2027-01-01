@@ -92,7 +92,12 @@ export const registerHistoryHandlers = (router: Router, deps: HistoryHandlerDeps
 
   // ── v1.2 B1: buckets ──
   router.register('chat.setBucket', async (p) =>
-    buckets.set(p.sessionIds, p.bucket, { until: p.holdUntil, note: p.holdNote }),
+    buckets.set(
+      p.sessionIds,
+      p.bucket,
+      { until: p.holdUntil, note: p.holdNote },
+      p.stoppedThreadsOnly,
+    ),
   );
   router.register('chat.archiveOlder', async (p) =>
     buckets.archiveOlder({

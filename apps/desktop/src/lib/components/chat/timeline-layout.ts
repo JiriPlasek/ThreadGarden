@@ -1,12 +1,10 @@
-import type { TimelineBlock } from '@threadgarden/protocol';
 import type { Runtime } from '../../runtime';
+import type { DisplayBlock as Block } from '../../state/thread-timelines.svelte';
 
 const MINUTE = 60_000;
 const IDLE = 30 * MINUTE;
 const MIN_BLOCK_HEIGHT = 56;
-/** In a team chat, the agent a block comes from (`teamTimeline`). */
-type Block = TimelineBlock & { provider?: Runtime };
-/** `column`: a turn's main column (one per agent of a team); `lane`: an agent's, else -1. */
+/** `column`: a turn's main column (one per agent of a team); `lane`: a thread's or agent's, else -1. */
 export type PlacedBlock<B extends Block = Block> = {
   block: B;
   y: number;
@@ -159,18 +157,28 @@ export const layoutTimeline = <B extends Block>(blocks: readonly B[], now: numbe
       : height;
   };
   // A team chat's turns run side by side (Smart split): one main column per agent.
-  const turnProviders = new Set(
-    timed.flatMap((t) => (t.block.kind === 'turn' ? [t.block.provider] : [])),
-  );
+  const turns = timed.filter((t) => t.block.kind === 'turn' && !t.block.thread);
+  const turnProviders = new Set(turns.map((t) => t.block.provider));
   const named = PROVIDERS.filter((p) => turnProviders.has(p));
   const columns: (Runtime | undefined)[] = named.length ? named : [undefined];
+  // Each thread keeps its own lane between turns. Agent lanes follow, shared by
+  // agents whose work does not overlap. Both follow the coordinator's clock.
+  const threadLanes = new Map<string, number>();
+  const threads: Block[] = [];
+  for (const { block } of timed) {
+    if (block.thread && !threadLanes.has(block.thread.sessionId)) {
+      threadLanes.set(block.thread.sessionId, threads.length);
+      threads.push(block);
+    }
+  }
   const laneEnds: number[] = [];
   const placed: PlacedBlock<B>[] = timed.map(({ block, start, end }) => {
-    let lane = -1;
+    let lane = block.thread ? threadLanes.get(block.thread.sessionId)! : -1;
     if (block.kind === 'agent') {
       lane = laneEnds.findIndex((last) => last <= start);
       if (lane < 0) lane = laneEnds.length;
       laneEnds[lane] = Math.max(end, start + 1);
+      lane += threads.length;
     }
     return {
       block,
@@ -180,7 +188,6 @@ export const layoutTimeline = <B extends Block>(blocks: readonly B[], now: numbe
       column: block.kind === 'turn' ? Math.max(0, columns.indexOf(block.provider)) : 0,
     };
   });
-  const turns = timed.filter((t) => t.block.kind === 'turn');
   const waits: { start: number; y: number; height: number; duration: number }[] = [];
   // The turn that ends last so far: a team's turns overlap, and a wait starts only when
   // the last of them ended.
@@ -207,7 +214,8 @@ export const layoutTimeline = <B extends Block>(blocks: readonly B[], now: numbe
     expanded,
     yOf,
     height: height + 28,
-    lanes: laneEnds.length,
+    threads,
+    lanes: threads.length + laneEnds.length,
     columns,
     nowY: timed.some((b) => b.block.status === 'running') ? yOf(now) : undefined,
   };

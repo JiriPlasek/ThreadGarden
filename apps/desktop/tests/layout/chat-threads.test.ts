@@ -36,6 +36,71 @@ const arrow = (open: boolean) =>
 beforeEach(() => localStorage.clear());
 
 describe('nested chat list', () => {
+  it('archives a stopped queue entry directly without resolving it as a chat', async () => {
+    const { server, context } = await setup((s) => {
+      serve(s);
+      const lead = group();
+      lead.threads!.push(
+        thread('stopped', {
+          state: 'stopped',
+          hasChat: false,
+          canArchive: true,
+          worktree: 'removed',
+          branch: '',
+        }),
+      );
+      s.handlers['sessions.list'] = () => ({ items: [lead] });
+      s.handlers['chat.setBucket'] = () => ({
+        updated: 0,
+        skipped: [{ sessionId: 'stopped', reason: 'NOT_FOUND' }],
+      });
+    });
+    render(ChatList, { context });
+    await screen.findByText('Work on stopped');
+    await fireEvent.keyDown(list(), { key: 'End' });
+    await fireEvent.keyDown(list(), { key: 'e' });
+    await screen.findByText(/Some threads could not be moved/);
+    expect(server.calls('chat.setBucket')[0]?.params).toEqual({
+      sessionIds: ['stopped'],
+      bucket: 'archived',
+      stoppedThreadsOnly: true,
+    });
+    expect(server.calls('sessions.summaries')).toHaveLength(0);
+  });
+
+  it('shows each chat’s running tasks and prefers live updates for an open child', async () => {
+    const { server, context, app } = await setup((s) => {
+      serve(s);
+      s.handlers['sessions.list'] = () => ({
+        items: [
+          summary('parent', {
+            runningTasks: 3,
+            threads: [thread('one', { runningTasks: 2 }), thread('two')],
+          }),
+        ],
+      });
+    });
+    render(ChatList, { context });
+    await screen.findByText('Work on one');
+    expect(options()[0]?.textContent).toContain('3 running');
+    expect(options()[1]?.textContent).toContain('2 running');
+    expect(options()[1]?.textContent).toContain('Working');
+    expect(options()[2]?.textContent).not.toContain('running');
+    expect(server.calls('chat.open')).toHaveLength(0);
+    await app.chats.open('one');
+    server.push('chat.tasks', {
+      sessionId: 'one',
+      seq: 2,
+      tasks: [
+        { taskId: 's', kind: 'shell', description: 'Build', status: 'running', startedAt: 1 },
+      ],
+    });
+    await waitFor(() => expect(options()[1]?.textContent).toContain('1 running'));
+    server.push('chat.tasks', { sessionId: 'one', seq: 3, tasks: [] });
+    await waitFor(() => expect(options()[1]?.textContent).not.toContain('running'));
+    expect(options()[0]?.textContent).toContain('3 running');
+  });
+
   it('pages and counts roots, with no child requests for display or navigation', async () => {
     const { server, context, app } = await setup((s) => {
       serve(s);

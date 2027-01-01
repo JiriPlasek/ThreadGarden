@@ -913,6 +913,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
 
   router.register('chat.timeline', async (p) => {
     const { projection, revision } = await timelineOf(p.sessionId);
+    if (p.turnsOnly) return { blocks: projection.blocks.filter((b) => b.kind === 'turn') };
     const { blocks, pending } = await timelineReads.withAgentActivity(
       p.sessionId,
       projection,

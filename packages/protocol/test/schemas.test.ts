@@ -617,6 +617,8 @@ describe('protocol schemas', () => {
 
     it('chat.setBucket: bulk ids, a bucket, an optional until and a short note', () => {
       const p = methods['chat.setBucket'].params;
+      const archive = { sessionIds: ['stopped'], bucket: 'archived', stoppedThreadsOnly: true };
+      expect(p.parse(archive)).toEqual(archive);
       expect(p.safeParse({ sessionIds: ['a', 'b'], bucket: 'archived' }).success).toBe(true);
       expect(
         p.safeParse({ sessionIds: ['a'], bucket: 'onHold', holdUntil: 5, holdNote: 'Petr' })
