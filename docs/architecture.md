@@ -4143,6 +4143,17 @@ Decisions made during the build that change behaviour described in the design:
   service resolves a leading skill name to its native path on the machine
   for a new turn or a steer. If lookup fails the typed text goes through
   unchanged. A `skills/changed` event invalidates the lookup.
+- **Model and effort pickers.** Claude Code can report a full model id in
+  `system/init` and an alias in its model list. The header looks for an exact
+  value first, then a matching `resolvedModel` in `chat.models`. Both the name
+  and the effort levels come from that row. Codex uses the catalog default
+  for `codex:default`. A paused chat can show the remembered Claude list
+  or Codex catalog without starting a turn. In solo mode, changing either setting
+  runs the same resume check as sending, then calls `chat.wake` and applies
+  the choice. If the list has no matching row, **Wake to load models** asks
+  the chat's own process for a fresh list without sending a prompt. Team
+  settings save choices for each paused agent without waking it and update
+  the choices held in memory so the next turn uses the new settings.
 - **Effort** is set with `/effort <level>`, as in the terminal, so Claude Code
   also saves the pick as the model's default and it outlives a restart, an
   update, a fork or a move. The command waits behind the running turn,

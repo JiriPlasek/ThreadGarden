@@ -231,6 +231,7 @@ type Command = {
 };
 type Model = {
   value: string;
+  resolvedModel?: string;
   displayName: string;
   description: string;
   supportedEffortLevels?: string[];
@@ -319,6 +320,7 @@ const marksSkills = (list: readonly Command[] | undefined): boolean =>
 
 const toModel = (m: ModelInfo): Model => ({
   value: m.value,
+  ...(m.resolvedModel ? { resolvedModel: m.resolvedModel } : {}),
   displayName: m.displayName,
   description: m.description,
   ...(m.supportedEffortLevels ? { supportedEffortLevels: [...m.supportedEffortLevels] } : {}),
@@ -683,11 +685,22 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       ...providerHeader,
     };
     const saved = !s?.live && (db.agentPair(sessionId) || db.chatWaiting(sessionId)) ? choices : {};
+    const header = { ...fallback, ...s?.header, ...saved };
+    if (
+      isCodexSession(sessionId) &&
+      saved.model &&
+      saved.model !== 'codex:default' &&
+      saved.model !== (s?.header.model ?? providerHeader?.model) &&
+      !saved.effort
+    ) {
+      delete header.effort;
+      header.effortState = 'default';
+    }
     if (!s) {
       return {
         items: history,
         seq: host.seqOf(sessionId),
-        header: { ...fallback, ...saved },
+        header,
         tasks: [],
         queued: [],
         earlierThan,
@@ -705,7 +718,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     return {
       items: [...earlier, ...snap.items],
       seq: snap.seq,
-      header: { ...fallback, ...snap.header, ...saved },
+      header,
       tasks: snap.tasks,
       promptSuggestion: snap.promptSuggestion,
       queued: snap.queued,
@@ -1823,9 +1836,10 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     const [models, header] = codex
       ? await Promise.all([adapter.models?.(), adapter.getSessionHeader?.(id)])
       : [];
-    if (host.get(id)?.live || !db.agentPair(id))
+    const paused = host.get(id);
+    if (paused?.live || !db.agentPair(id))
       throw new ServiceError('TURN_BUSY', 'The chat changed. Try again.');
-    const choices = { ...db.agentChoices(id), [field]: value };
+    const choices = { ...db.agentChoices(id), ...paused?.choices, [field]: value };
     if (codex) {
       const current = choices.model ?? header?.model;
       const selected = models?.find((m) =>
@@ -1838,9 +1852,14 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       if (field === 'effort' && !supported(value))
         throw new ServiceError('INVALID_PARAMS', 'This Codex model does not offer that effort.');
       // A new model drops a saved effort it lacks, so the model's default applies.
-      if (field === 'model' && choices.effort && !supported(choices.effort)) delete choices.effort;
+      if (field === 'model') {
+        const previous = choices.effort ?? header?.effort;
+        if (previous && supported(previous)) choices.effort = previous;
+        else delete choices.effort;
+      }
     }
     db.saveAgentChoices(id, choices);
+    paused?.setPausedChoices(choices);
     changed([id]);
     return {};
   };

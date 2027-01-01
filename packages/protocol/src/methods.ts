@@ -585,6 +585,7 @@ export const methods = {
     z.array(
       z.object({
         value: z.string(),
+        resolvedModel: z.string().optional(),
         displayName: z.string(),
         description: z.string(),
         supportedEffortLevels: z.array(z.string()).optional(),

@@ -1583,8 +1583,8 @@
 
   // ── MCP servers ─────────────────────────────────────────────────────────
 
-  /** A Claude chat on a machine that manages MCP servers, and is run from here. */
-  const mcpOn = $derived(!isCodexChat(sessionId) && supportsMcp(entry) && !readOnly);
+  const wakeSupported = $derived(supportsMcp(entry) && !readOnly);
+  const mcpOn = $derived(!isCodexChat(sessionId) && wakeSupported);
   let mcp = $state.raw<ChatMcp | null>(null);
   let mcpOpen = $state(false);
   /** The waiting names the banner was dismissed for, by chat (a different set shows it again). */
@@ -1626,12 +1626,13 @@
     }
   };
 
-  /** Wake the chat (the dialog's button): a resume like sending one, behind the same check. */
-  const wakeChat = async (): Promise<void> => {
+  const wakeChat = async (): Promise<boolean> => {
+    const id = sessionId;
     let failure: string | null = null;
     const ok = await withResumeCheck(async () => {
+      if (id !== sessionId || readOnly || movedTo) return false;
       try {
-        await chats.wake(sessionId);
+        await chats.wake(id);
         return true;
       } catch (err) {
         if (err instanceof RequestError && err.code === 'RESUME_BLOCKED') {
@@ -1642,7 +1643,7 @@
         return false;
       }
     });
-    if (ok) return;
+    if (ok) return true;
     // A failure shows in the dialog (`wakeError`); a block shows as the banner behind it.
     const problem = failure ?? sendError;
     if (problem !== null) {
@@ -1650,6 +1651,7 @@
       throw new Error(problem);
     }
     if (blocked) mcpOpen = false;
+    return false;
   };
 
   // ── Sign in to Claude (the sign-in line, /login) ────────────────────────
@@ -1826,6 +1828,15 @@
       });
     const label = teamPicker ? `${agentName} ${control}` : CONTROL_LABELS[control];
     const select = root?.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`);
+    if ((!select || select.disabled) && (control === 'model' || control === 'effort')) {
+      const wake = root?.querySelector<HTMLButtonElement>('[data-wake-models]');
+      if (wake) {
+        wake.focus();
+        return null;
+      }
+      if (chat?.status === 'paused' && wakeSupported && !teamPicker && select?.disabled)
+        return 'The picker is not available yet.';
+    }
     if (!select) {
       return control === 'effort'
         ? 'This model has no effort levels to choose from.'
@@ -1854,6 +1865,7 @@
       bind:this={headerView}
       {chat}
       {readOnly}
+      onWake={wakeSupported && !heldBack && !fromQueue && !movedTo ? wakeChat : undefined}
       activityOpen={activityShown}
       {teamMode}
       onToggleActivity={toggleActivity}
@@ -2564,7 +2576,9 @@
     canConfigure={supportsMcpConfig(entry)}
     remote={!entry?.local}
     {machineName}
-    onWake={wakeChat}
+    onWake={async () => {
+      await wakeChat();
+    }}
   />
 {/if}
 

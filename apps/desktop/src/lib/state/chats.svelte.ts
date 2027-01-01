@@ -248,6 +248,7 @@ export class ChatState {
   error = $state<string | null>(null);
   /** `chat.models` for this chat; null until loaded. */
   models = $state.raw<ModelInfo[] | null>(null);
+  modelsFromLive = $state(false);
   /**
    * The chat's SDK tasks (subagents, background shells, monitors) as the
    * service last sent them (`chat.open`, then every `chat.tasks` event replaces
@@ -593,6 +594,7 @@ export class ChatsState {
       chat.summary = r.summary;
       chat.header = r.header;
       chat.status = r.summary.status;
+      if (!chat.ownedLive) chat.modelsFromLive = false;
       chat.waitingFor = r.summary.waitingFor;
       chat.hasMore = r.hasMore;
       chat.historyBytes = r.historyBytes ?? null;
@@ -825,12 +827,15 @@ export class ChatsState {
     return chat.olderRequest;
   };
 
-  /** Loads the models a chat can switch to (once per chat; retried after a failure). */
+  /** Refresh a remembered list once the chat can report its own models. */
   loadModels = async (sessionId: string): Promise<void> => {
     const chat = this.byId.get(sessionId);
     if (!this.api || !chat) return;
+    const live = chat.ownedLive;
     const models = await this.api.request('chat.models', { sessionId });
-    if (this.byId.get(sessionId) === chat) chat.models = models;
+    if (this.byId.get(sessionId) !== chat || live !== chat.ownedLive) return;
+    chat.models = models;
+    chat.modelsFromLive = live;
   };
 
   /** Starts a chat's Claude Code process without sending a message (MCP dialog's Wake the chat). */
@@ -856,10 +861,18 @@ export class ChatsState {
     await this.api.request(method, { sessionId, value });
     const chat = this.byId.get(sessionId);
     if (!chat) return;
+    const resetEffort =
+      field === 'model' &&
+      !chat.ownedLive &&
+      isCodexChat(sessionId) &&
+      !chat.models
+        ?.find((m) => m.value === value)
+        ?.supportedEffortLevels?.includes(chat.header.effort ?? '');
     // A picked level names itself: no "No effort"/"Custom" state may outlive it.
     chat.header = {
       ...chat.header,
       [field]: value,
+      ...(resetEffort ? { effort: '', effortState: 'default' } : {}),
       ...(field === 'effort' ? { effortState: '' } : {}),
     };
   };
@@ -1312,6 +1325,7 @@ export class ChatsState {
       chat.tasks = e.tasks;
     } else {
       chat.status = e.status;
+      if (!chat.ownedLive) chat.modelsFromLive = false;
       // These events come from the service's owned LiveSession. A pre-takeover
       // summary may still call it external until the next history refresh.
       if (LIVE_STATUSES.includes(e.status) && chat.summary?.external) {
