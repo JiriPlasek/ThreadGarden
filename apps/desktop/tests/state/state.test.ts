@@ -278,9 +278,8 @@ describe('chats', () => {
     expect(server.calls('sessions.summaries')).toHaveLength(1);
   });
 
-  it('derives pending permission requests', async () => {
+  it('derives pending permission requests, including those older than the initial page', async () => {
     const { chats, runFrame } = setup();
-    await chats.open('s1');
     const req = (id: string, state: 'pending' | 'allowed'): ChatItem => ({
       kind: 'permissionRequest',
       id,
@@ -291,13 +290,28 @@ describe('chats', () => {
       state,
       variant: 'tool',
     });
+    const open = server.handlers['chat.open']!;
+    server.handlers['chat.open'] = (p) => ({
+      ...(open(p) as object),
+      pendingBeforeTail: [req('old', 'pending')],
+    });
+    await chats.open('s1');
+    const chat = chats.get('s1')!;
+    expect(chat.pendingRequests.map((r) => r.id)).toEqual(['old']);
     server.push('chat.items', {
       sessionId: 's1',
       seq: 11,
       items: [req('r1', 'pending'), req('r2', 'allowed')],
     });
     runFrame();
-    expect(chats.get('s1')!.pendingRequests.map((r) => r.id)).toEqual(['r1']);
+    expect(chat.pendingRequests.map((r) => r.id)).toEqual(['old', 'r1']);
+    server.handlers['chat.older'] = () => ({ items: [req('old', 'pending')], hasMore: false });
+    await chats.loadOlder('s1');
+    expect(server.calls('chat.older')[0]!.params).toMatchObject({ beforeItemId: 'a' });
+    expect(chat.pendingRequests.map((r) => r.id)).toEqual(['old', 'r1']);
+    server.push('chat.items', { sessionId: 's1', seq: 12, items: [req('old', 'allowed')] });
+    runFrame();
+    expect(chat.pendingRequests.map((r) => r.id)).toEqual(['r1']);
   });
 
   it('loadOlder prepends without duplicates', async () => {

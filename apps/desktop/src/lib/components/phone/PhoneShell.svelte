@@ -10,7 +10,8 @@
   import { onOpenChat as nativeOnOpenChat } from '#lib/native.js';
   import { useApp } from '#lib/state/context.js';
   import MachineIcon from '#lib/components/machines/MachineIcon.svelte';
-  import { parseChatKey, type ChatRef } from '#lib/state/refs.js';
+  import { chatKey, parseChatKey, type ChatRef } from '#lib/state/refs.js';
+  import { CHAT_TAB } from '#lib/state/workspaces.svelte.js';
   import { phoneNav, type PhoneNavState } from '#lib/state/phone-nav.svelte.js';
   import { chatTitle } from './chat-title';
   import PhoneNav from './PhoneNav.svelte';
@@ -51,7 +52,7 @@
     onOpenChat?: typeof nativeOnOpenChat;
   } = $props();
 
-  const { connection, tabs, places, scopes, interaction, machines } = useApp();
+  const { connection, tabs, places, scopes, interaction, machines, workspaces } = useApp();
 
   /** New chat in the selected project, on its machine (as the desktop's "+"). */
   const newChat = (): void => {
@@ -73,6 +74,7 @@
    */
   const showChat = (ref: ChatRef): void => {
     tabs.openTab(ref);
+    workspaces.of(chatKey(ref)).activate(CHAT_TAB);
     nav.go('chat');
   };
   $effect(() => {
@@ -205,7 +207,13 @@
       {/snippet}
     </PhoneNav>
     <div class="min-h-0 flex-1">
-      <ChatList onOpen={() => nav.go('chat')} />
+      <ChatList
+        onOpen={(chat) => {
+          // A file tab can still be in front of the conversation and its request.
+          if (chat.status === 'needsYou') workspaces.of(chatKey(chat)).activate(CHAT_TAB);
+          nav.go('chat');
+        }}
+      />
     </div>
   {:else}
     <PhoneNav back="Chats" onBack={nav.up} {title}>

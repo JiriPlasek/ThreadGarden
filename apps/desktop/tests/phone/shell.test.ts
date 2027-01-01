@@ -93,6 +93,53 @@ const start = () =>
   });
 
 describe('the phone shell', () => {
+  it.each([0, 5000])(
+    'can approve a missed request when status precedes hello (%i ms grace)',
+    async (dropGraceMs) => {
+      const { app, context, remote } = await setupTwoMachines({ dropGraceMs });
+      const nav = new PhoneNavState();
+      await app.tabs.restore();
+      const sessionId = 'r1';
+      app.tabs.openTab({ machineId: M1, sessionId });
+      const chat = app.scopes.get(M1)!.chats.get(sessionId)!;
+      await waitFor(() => expect(chat.loaded).toBe(true));
+      const request = {
+        kind: 'permissionRequest',
+        id: 'permission:q',
+        requestId: 'q',
+        toolName: 'Bash',
+        input: { command: 'npm test' },
+        variant: 'tool',
+        suggestions: [],
+        state: 'pending',
+      };
+      const status = { sessionId, seq: 3, status: 'needsYou', waitingFor: 'Bash' };
+      const hello = remote.handlers.hello!;
+      remote.handlers.hello = (p) => {
+        // The service starts broadcasting as soon as the device connects.
+        remote.push('chat.status', status);
+        return hello(p);
+      };
+      remote.handlers['chat.since'] = (p) => ({
+        events: [{ sessionId, seq: 2, items: [request] }, status].filter(
+          (e) => e.seq > (p as { seq: number }).seq,
+        ),
+        seq: 3,
+      });
+      remote.handlers['chat.respond'] = () => ({});
+      remote.drop(4502);
+      await waitFor(() => expect(remote.calls('chat.since')).toHaveLength(1));
+      expect(chat.status).toBe('needsYou');
+      nav.go('chat');
+      render(PhoneShell, { context, props: { nav } });
+      const allow = await screen.findByRole('button', { name: 'Allow' });
+      await userEvent.click(allow);
+      expect(remote.calls('chat.respond').map((c) => c.params)).toEqual([
+        { sessionId, requestId: 'q', decision: 'allow' },
+      ]);
+    },
+  );
+
   it('shows one column at a time: places, then chats, then a chat, and back', async () => {
     const env = await start();
     const nav = new PhoneNavState();
@@ -142,9 +189,14 @@ describe('the phone shell', () => {
     render(PhoneShell, { context: env.context, props: { nav, onOpenChat } });
     await screen.findByRole('navigation', { name: 'Places' });
     await waitFor(() => expect(open).toBeDefined());
+    const workspace = env.app.workspaces.of(`${M1}/r1`);
+    const file = workspace.open({ kind: 'file', path: 'README.md' });
+    expect(workspace.active).toBe(file);
     open!({ machineId: M1, sessionId: 'r1' });
     await waitFor(() => expect(nav.level).toBe('chat'));
     expect(env.app.tabs.active).toBe(`${M1}/r1`);
+    expect(workspace.active).toBe('chat');
+    expect(workspace.tabs.map((t) => t.id)).toContain(file);
     // Its title is in the phone's bar.
     expect(await screen.findByText('Chat r1', { selector: 'header span' })).toBeTruthy();
   });
